@@ -16,7 +16,7 @@ import { listarDirectivas, directivasParaIA, guardarDirectiva, eliminarDirectiva
 import { listarDocumentosInstitucionales, listarFirmasDocumentos, firmarDocumento, actualizarContenidoDocumentoInstitucional } from "./lib/cumplimiento.js";
 import { horasAusente, sugerirCodigoInfraccion, nombreCompletoVisible, limpiarNombreVisible, claveNombre } from "./lib/utils.js";
 import { clasificarNotaEntrante, entradasSeguimiento, codigoSugeridoPorSeguimiento } from "./lib/seguimiento.js";
-import { bloqueReincorporados, personalPNPEnTexto, completarCandidatos, buscarReincorporada, mismoEfectivo, elegirNotaPendiente, oficialQuePasoLista, sinElOficial } from "./lib/nombresNota.js";
+import { completarCandidatos, buscarReincorporada, mismoEfectivo, elegirNotaPendiente, oficialQuePasoLista, sinElOficial, reincorporadosDeLaNota, mismoNumeroNota } from "./lib/nombresNota.js";
 import { PERIODO_ACUMULADO, agruparPersonas, buscarPersonas, formatearDuracionHoras, resumenDelMes, resumenPersona } from "./lib/personas.js";
 import { restaurarNombres, seudonimizarInvestigados } from "./lib/privacidad.js";
 import { fechaLima, hoyLima, horaLima } from "./lib/fechas.js";
@@ -4554,8 +4554,8 @@ function listaSinElOficial(candidates, doc, norm) {
 }
 
 // La regla vive en lib/nombresNota.js (elegirNotaPendiente), con sus pruebas.
-function buscarNotaPendiente(numeroFaltaRef, candidate) {
-  return elegirNotaPendiente(state.notas, numeroFaltaRef, candidate);
+function buscarNotaPendiente(numeroFaltaRef, candidate, fechaReincorporacion = "") {
+  return elegirNotaPendiente(state.notas, numeroFaltaRef, candidate, fechaReincorporacion);
 }
 
 function renderReincLoteList() {
@@ -4587,6 +4587,7 @@ function renderReincLoteList() {
             <input type="text" class="rlNumeroRow" value="${escapeHtml(f.numero_nota_reincorporacion)}" placeholder="N.º nota de reincorporación" style="flex:1" />
           </div>
           ${pill}
+          ${f.aviso ? `<p class="error small" style="margin:6px 0 0">⚠ ${escapeHtml(f.aviso)}</p>` : ""}
         </div>
       </div>
     `;
@@ -4644,24 +4645,32 @@ $("rlArchivo").addEventListener("change", async (e) => {
       // viene sin coma entre uno y otro ("... Marcos R.P S2 PNP MENDOZA ...").
       // Se completa con quienes el propio texto nombra como "GRADO PNP APELLIDOS
       // Nombres" en el párrafo de los reincorporados: así nadie queda fuera.
-      candidates = completarCandidatos(candidates, personalPNPEnTexto(bloqueReincorporados(norm)));
+      // También se leen los del ASUNTO: hay notas cuyo cuerpo nombra a otro efectivo por error de
+      // copia (07/12/2026) y entonces no se encontraba a los que de verdad se reincorporaron.
+      const leidos = reincorporadosDeLaNota(norm);
+      candidates = completarCandidatos(candidates, leidos.personas);
+      const nombres = (lista) => lista.map((p) => `${p.grado} ${p.apellidos}`).join(", ");
+      const aviso = leidos.soloAsunto.length || leidos.soloCuerpo.length
+        ? `En esta nota el ASUNTO y el párrafo I no nombran a las mismas personas${leidos.soloAsunto.length ? ` (solo en el ASUNTO: ${nombres(leidos.soloAsunto)})` : ""}${leidos.soloCuerpo.length ? ` (solo en el párrafo I: ${nombres(leidos.soloCuerpo)})` : ""}. Verifique con el documento a quién corresponde antes de guardar.`
+        : "";
       const base = {
         file,
         fecha_reincorporacion: doc.fecha_reincorporacion || "",
         numero_nota_reincorporacion: doc.numero_nota_reincorporacion || "",
         hora_reincorporacion: doc.hora_reincorporacion || "",
+        aviso,
       };
       if (candidates.length) {
         for (const candidate of candidates) {
-          let nota = buscarNotaPendiente(doc.numero_nota_falta_ref, candidate);
+          let nota = buscarNotaPendiente(doc.numero_nota_falta_ref, candidate, base.fecha_reincorporacion);
           // Dos filas del lote nunca cierran la misma falta (p. ej. el mismo PDF subido dos veces).
           if (nota && filas.some((f) => f.nota?.id === nota.id)) nota = null;
           // Sin falta pendiente: ¿es que ya se le registró la reincorporación?
           const yaReincorporada = nota ? null : buscarReincorporada(state.notas, candidate, { numeroNota: base.numero_nota_reincorporacion, fecha: base.fecha_reincorporacion });
-          filas.push({ ...base, candidate, nota, yaReincorporada, matchPor: nota && doc.numero_nota_falta_ref && nota.numero_nota_falta === doc.numero_nota_falta_ref ? "numero" : "nombre" });
+          filas.push({ ...base, candidate, nota, yaReincorporada, matchPor: nota && doc.numero_nota_falta_ref && mismoNumeroNota(nota.numero_nota_falta, doc.numero_nota_falta_ref) ? "numero" : "nombre" });
         }
       } else {
-        const nota = buscarNotaPendiente(doc.numero_nota_falta_ref, null);
+        const nota = buscarNotaPendiente(doc.numero_nota_falta_ref, null, base.fecha_reincorporacion);
         filas.push({ ...base, candidate: null, nota, matchPor: "numero" });
       }
     }
