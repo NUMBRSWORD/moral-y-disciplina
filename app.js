@@ -16,7 +16,7 @@ import { listarDirectivas, directivasParaIA, guardarDirectiva, eliminarDirectiva
 import { listarDocumentosInstitucionales, listarFirmasDocumentos, firmarDocumento, actualizarContenidoDocumentoInstitucional } from "./lib/cumplimiento.js";
 import { horasAusente, sugerirCodigoInfraccion, nombreCompletoVisible, limpiarNombreVisible, claveNombre } from "./lib/utils.js";
 import { clasificarNotaEntrante, entradasSeguimiento, codigoSugeridoPorSeguimiento } from "./lib/seguimiento.js";
-import { completarCandidatos, buscarReincorporada, mismoEfectivo, elegirNotaPendiente, oficialQuePasoLista, sinElOficial, reincorporadosDeLaNota, mismoNumeroNota } from "./lib/nombresNota.js";
+import { completarCandidatos, buscarReincorporada, mismoEfectivo, elegirNotaPendiente, oficialQuePasoLista, sinElOficial, reincorporadosDeLaNota, mismoNumeroNota, errorReincorporacion } from "./lib/nombresNota.js";
 import { PERIODO_ACUMULADO, agruparPersonas, buscarPersonas, formatearDuracionHoras, resumenDelMes, resumenPersona } from "./lib/personas.js";
 import { restaurarNombres, seudonimizarInvestigados } from "./lib/privacidad.js";
 import { fechaLima, hoyLima, horaLima } from "./lib/fechas.js";
@@ -3289,6 +3289,10 @@ async function submitReincorporacion(e, notaId) {
   const observacion = $("rObservacion").value.trim() || null;
   const file = $("rArchivo").files[0];
 
+  const notaFalta = state.notas.find((n) => n.id === notaId);
+  const motivo = errorReincorporacion(notaFalta, { fecha, hora, numero }, state.notas);
+  if (motivo) { errEl.textContent = motivo; errEl.classList.remove("hidden"); return; }
+
   let archivo_reincorporacion_path = null;
   let archivo_reincorporacion_nombre = null;
   if (file) {
@@ -4707,6 +4711,13 @@ $("btnGuardarReincLote").addEventListener("click", async (e) => {
     const numero = row.querySelector(".rlNumeroRow").value.trim();
     if (!fecha || !numero) {
       errEl.textContent = `Complete fecha y N.º de nota para ${nombreInvestigadoVisible(fila.nota)}.`;
+      errEl.classList.remove("hidden");
+      return;
+    }
+    const hora = row.querySelector(".rlHoraRow").value || null;
+    const motivo = errorReincorporacion(fila.nota, { fecha, hora, numero }, state.notas);
+    if (motivo) {
+      errEl.textContent = `${motivo} Desmarque esa fila o corrija los datos.`;
       errEl.classList.remove("hidden");
       return;
     }
