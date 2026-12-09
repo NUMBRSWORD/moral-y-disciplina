@@ -4635,7 +4635,7 @@ $("notaForm").addEventListener("submit", async (e) => {
 // ---------- Reincorporación desde PDF (uno o varios archivos) ----------
 let reincLoteFilas = [];
 
-// Sin espacios: así "JARAMENOR Arturo" (PDF) coincide con "JARA MENOR Arturo".
+// Sin espacios: así "ESPINARCALLAHUA Arturo" (PDF) coincide con "ESPINAR CALLAHUA Arturo".
 function normalizarNombre(apellidos, nombres) {
   return claveNombre(apellidos, nombres);
 }
