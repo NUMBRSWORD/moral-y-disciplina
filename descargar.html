@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'" />
+<title>Faltos — Descargar la aplicación</title>
+<meta name="description" content="Descarga de la aplicación Android Faltos para instalación directa." />
+<style>
+  :root { color-scheme: light dark; --fondo:#eef1f4; --tarjeta:#ffffff; --texto:#16222c;
+          --suave:#5c6b78; --verde:#157a41; --boton:#18844a; --borde:#d8dee4; }
+  @media (prefers-color-scheme: dark) {
+    :root { --fondo:#0f1720; --tarjeta:#1b2836; --texto:#e7edf3; --suave:#93a3b3;
+            --verde:#2fb36a; --boton:#178648; --borde:#2a3947; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:24px 16px 48px; background:var(--fondo); color:var(--texto);
+         font:16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 680px; margin: 0 auto; }
+  h1 { font-size: 28px; line-height:1.25; margin:0 0 4px; }
+  h2 { font-size: 18px; margin: 26px 0 8px; }
+  .marca { font-size:12px; letter-spacing:.08em; color:var(--verde); font-weight:700; margin:0 0 18px; }
+  .tarjeta { background:var(--tarjeta); border:1px solid var(--borde); border-radius:18px;
+             padding:20px; margin-top:16px; }
+  .descarga { display:block; text-align:center; background:var(--boton); color:#fff;
+              text-decoration:none; font-weight:700; padding:16px; border-radius:14px; margin-top:8px; }
+  .aviso { color:var(--suave); font-size:14px; }
+  ol { padding-left: 20px; } li { margin:6px 0; }
+</style>
+</head>
+<body>
+<main>
+  <p class="marca">FALTOS · HERRAMIENTA INDEPENDIENTE</p>
+  <h1>Descargar la aplicación</h1>
+  <p class="aviso">Instalación directa en Android (sin tienda). Versión 1.8.2.</p>
+
+  <div class="tarjeta">
+    <a class="descarga" href="descargas/faltos-1.8.2.apk" download>Descargar Faltos 1.8.2 (Android)</a>
+    <p class="aviso" style="margin-top:14px">Requiere Android 7 o superior. Al ser una instalación
+      directa, el teléfono pedirá permiso para instalar aplicaciones de esta fuente: es normal.</p>
+  </div>
+
+  <div class="tarjeta">
+    <h2>Cómo instalarla</h2>
+    <p>Si ya tiene Faltos, instale encima de la versión anterior: no hace falta desinstalarla,
+      y su Token Digital no se pierde, porque vive en su aplicación de códigos y no aquí.
+      Si Android rechaza la actualización por un problema de firma, no desinstale Faltos para
+      forzarla: ese aviso significa que el archivo no es el que publicamos. Contacte al administrador.</p>
+    <ol>
+      <li>Toque el botón de descarga desde el teléfono.</li>
+      <li>Abra el archivo descargado.</li>
+      <li>Si aparece el aviso «Por seguridad, su teléfono no permite instalar apps de esta
+        fuente», toque <strong>Ajustes</strong> y active el permiso para el navegador.</li>
+      <li>Vuelva a abrir el archivo e instale.</li>
+    </ol>
+  </div>
+
+  <div class="tarjeta">
+    <h2>Descargarla no da acceso</h2>
+    <p>Cualquiera puede instalar la aplicación, pero para ver información hace falta
+      iniciar sesión con Google, que un administrador apruebe la cuenta, firmar las
+      políticas y activar el Token Digital. Sin eso, la aplicación no muestra ningún dato.</p>
+  </div>
+
+  <p class="aviso">Faltos no pertenece a la Policía Nacional del Perú ni a ninguna entidad
+    pública, y no sustituye ningún canal oficial.
+    <a href="eliminar-cuenta.html">Eliminar mi cuenta</a></p>
+</main>
+</body>
+</html>

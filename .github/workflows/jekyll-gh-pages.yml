@@ -1,0 +1,48 @@
+name: Verificar y publicar Faltos
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - name: Preparar solo los archivos públicos
+        id: pages
+        run: npm run build:web
+      - name: Guardar web verificada
+        if: github.repository == 'NUMBRSWORD/moral-y-disciplina' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa
+        with:
+          path: ${{ steps.pages.outputs.directory }}
+  deploy:
+    if: github.repository == 'NUMBRSWORD/moral-y-disciplina' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ fromJSON(steps.deployment.outputs.outputs).page_url }}
+    steps:
+      - name: Publicar la web canónica
+        id: deployment
+        uses: Wandalen/wretry.action@e68c23e6309f2871ca8ae4763e7629b9c258e1ea
+        with:
+          action: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346
+          attempt_limit: 3
+          attempt_delay: 15000

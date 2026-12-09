@@ -1,0 +1,13 @@
+{
+  "name": "moral-y-disciplina",
+  "private": true,
+  "type": "module",
+  "description": "Web y Android de Faltos. npm ci prepara la base PostgreSQL aislada de pruebas; no usa credenciales de producción.",
+  "devDependencies": { "@electric-sql/pglite": "0.5.8" },
+  "scripts": {
+    "check": "node scripts/check.mjs",
+    "build:web": "node scripts/build-web.mjs",
+    "sync:web": "node scripts/sync-web.mjs",
+    "test": "node scripts/check.mjs && node --test lib/*.test.js tests/*.test.mjs"
+  }
+}
