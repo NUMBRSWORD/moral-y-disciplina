@@ -24,6 +24,7 @@ import { completarCandidatos, buscarReincorporada, mismoEfectivo, elegirNotaPend
 import { PERIODO_ACUMULADO, agruparPersonas, buscarPersonas, formatearDuracionHoras, resumenDelMes, resumenPersona } from "./lib/personas.js";
 import { restaurarNombres, seudonimizarInvestigados } from "./lib/privacidad.js";
 import { fechaLima, hoyLima, horaLima } from "./lib/fechas.js";
+import { detectarFechaRol, necesitaIA, revisarLote, filasParaGuardar, TEXTO_ORIGEN } from "./lib/rolesLote.js";
 import { DIAS_MINIMOS, INDETERMINADO, INICIO_INFORME, REMUNERACION, cumpleMinimo, descuentoDeNotas, formatearSoles, textoDescuento, textoDias } from "./lib/descuento.js";
 import { esClaveInicial, validarClaveNueva } from "./lib/acceso.js";
 import { esCuentaCip, cipDeCuenta, vistaDeAcceso, validarSolicitud, organizarCuentas } from "./lib/cuentas.js";
@@ -3592,53 +3593,194 @@ async function eliminarRolServicio(id, path) {
   loadRolesServicio();
 }
 
-$("rolForm")?.addEventListener("submit", async (e) => {
-  e.preventDefault();
+// Subida en lote: el usuario elige uno o varios roles, la app lee la fecha de
+// cada uno (lib/rolesLote.js), muestra la lista para revisar y guarda todos.
+let rolesLoteFilas = [];
+let rolesLoteOcupado = false;
+
+const PILDORA_ROL = {
+  listo: ["pill-yes", "Listo"],
+  reemplaza: ["pill-warning", "Reemplaza"],
+  sin_fecha: ["pill-warning", "Falta la fecha"],
+  repetido: ["pill-danger", "Fecha repetida"],
+  error: ["pill-danger", "No se pudo leer"],
+};
+
+function ocuparRolesLote(ocupado) {
+  rolesLoteOcupado = ocupado;
+  for (const id of ["rolArchivo", "btnGuardarRolLote", "btnCancelarRolLote"]) if ($(id)) $(id).disabled = ocupado;
+  document.querySelectorAll(".rolLoteFecha, .rolLoteQuitar").forEach((el) => { el.disabled = ocupado; });
+}
+
+function revisarRolesLote() {
+  const guardadas = (state.rolesServicio || []).map((r) => r.fecha);
+  rolesLoteFilas = revisarLote(rolesLoteFilas, guardadas);
+}
+
+function renderRolesLote() {
+  const lista = $("rolLoteLista");
+  const resumen = $("rolLoteResumen");
+  if (!lista) return;
+  $("rolLoteAcciones").classList.toggle("hidden", rolesLoteFilas.length === 0);
+  if (!rolesLoteFilas.length) { lista.innerHTML = ""; resumen.innerHTML = ""; return; }
+  const guardables = filasParaGuardar(rolesLoteFilas).length;
+  const pendientes = rolesLoteFilas.length - guardables;
+  resumen.innerHTML = `<p class="muted small">${rolesLoteFilas.length} archivo(s): `
+    + `<span class="pill pill-yes">${guardables} listo(s) para guardar</span>`
+    + (pendientes ? ` <span class="pill pill-warning">${pendientes} por revisar</span>` : "") + `</p>`;
+  $("btnGuardarRolLote").textContent = guardables === 1 ? "Guardar 1 rol" : `Guardar ${guardables} roles`;
+  lista.innerHTML = rolesLoteFilas.map((f, i) => {
+    const [clase, etiqueta] = PILDORA_ROL[f.estado] || ["", f.estado];
+    const periodo = f.fechaFin ? ` · cubre hasta el ${formatDate(f.fechaFin)}` : "";
+    const origen = f.origen ? `Fecha ${TEXTO_ORIGEN[f.origen]}${periodo}.` : "";
+    return `
+      <div class="multi-efectivo-row" data-idx="${i}">
+        <div class="value" style="flex:1">
+          <div><strong>${escapeHtml(f.nombre)}</strong> <span class="pill ${clase}">${escapeHtml(etiqueta)}</span></div>
+          ${origen ? `<div class="muted small" style="margin-top:4px">${escapeHtml(origen)}</div>` : ""}
+          ${f.motivo ? `<div class="muted small">${escapeHtml(f.motivo)}</div>` : ""}
+          ${f.estado === "error" ? "" : `
+          <label class="muted small" style="display:block; margin-top:6px">Fecha del rol (día en que arranca el servicio)
+            <input type="date" class="rolLoteFecha" value="${escapeHtml(f.fecha || "")}" />
+          </label>`}
+        </div>
+        <button type="button" class="btn-ghost rolLoteQuitar" title="Quitar de la lista">Quitar</button>
+      </div>`;
+  }).join("");
+  lista.querySelectorAll(".multi-efectivo-row").forEach((fila) => {
+    const i = Number(fila.dataset.idx);
+    fila.querySelector(".rolLoteFecha")?.addEventListener("change", (ev) => {
+      // La fecha escrita a mano manda; el "hasta" leído ya no corresponde.
+      rolesLoteFilas[i] = { ...rolesLoteFilas[i], fecha: ev.target.value || null, fechaFin: null, origen: null };
+      revisarRolesLote();
+      renderRolesLote();
+    });
+    fila.querySelector(".rolLoteQuitar").addEventListener("click", () => {
+      rolesLoteFilas.splice(i, 1);
+      revisarRolesLote();
+      renderRolesLote();
+    });
+  });
+}
+
+function limpiarRolesLote() {
+  rolesLoteFilas = [];
+  $("rolArchivo").value = "";
+  $("rolFormError").classList.add("hidden");
+  $("rolFormStatus").classList.add("hidden");
+  renderRolesLote();
+}
+
+$("btnCancelarRolLote")?.addEventListener("click", () => { if (!rolesLoteOcupado) limpiarRolesLote(); });
+
+// Al elegir los archivos se leen enseguida: texto + fecha de cada rol.
+$("rolArchivo")?.addEventListener("change", async () => {
+  const archivos = Array.from($("rolArchivo").files || []);
+  if (!archivos.length || rolesLoteOcupado) return;
   const errEl = $("rolFormError");
   const statusEl = $("rolFormStatus");
   errEl.classList.add("hidden");
   statusEl.classList.remove("hidden");
-  const fecha = $("rolFecha").value;
-  const file = $("rolArchivo").files[0];
-  if (!fecha || !file) { errEl.textContent = "Elija la fecha y el archivo del rol."; errEl.classList.remove("hidden"); statusEl.classList.add("hidden"); return; }
-  const btn = e.target.querySelector("button[type=submit]");
-  ocuparBoton(btn, true, "Subiendo...");
+  rolesLoteFilas = [];
+  renderRolesLote();
+  ocuparRolesLote(true);
   try {
-    statusEl.textContent = "Leyendo el rol...";
-    const esPdf = file.type === "application/pdf";
-    const texto = esPdf
-      ? await extractPdfText(file, (m) => { statusEl.textContent = m; })
-      : await extractImagenTextoConOcr(file, (m) => { statusEl.textContent = m; });
-    // Deja que la IA confirme el periodo del encabezado (por si el usuario
-    // eligió mal la fecha); si falla, se queda con la fecha elegida.
-    let fechaFin = null;
-    try {
-      const meta = await extraerPuestoRolIA(texto, "(verificación de fecha)", fecha);
-      if (meta?.fecha_rol_inicio && meta.fecha_rol_inicio !== fecha) {
-        statusEl.textContent = `⚠ El encabezado del rol dice ${formatDate(meta.fecha_rol_inicio)}. Se guardará con la fecha que usted eligió (${formatDate(fecha)}); corríjala si no coincide.`;
+    for (const [n, file] of archivos.entries()) {
+      const prefijo = archivos.length > 1 ? `(${n + 1}/${archivos.length}) ${file.name}: ` : "";
+      const aviso = (m) => { statusEl.textContent = prefijo + m; };
+      aviso("leyendo...");
+      let fila;
+      try {
+        const esPdf = file.type === "application/pdf";
+        const texto = esPdf ? await extractPdfText(file, aviso) : await extractImagenTextoConOcr(file, aviso);
+        let ia = null;
+        if (necesitaIA(texto)) {
+          aviso("buscando la fecha con la IA...");
+          try { ia = await extraerPuestoRolIA(texto, "(verificación de fecha)", ""); } catch (err) { console.warn(err); }
+        }
+        fila = { nombre: file.name, file, texto, ...detectarFechaRol({ texto, nombre: file.name, ia }) };
+      } catch (err) {
+        console.error(err);
+        fila = { nombre: file.name, file, error: "No se pudo leer el archivo: " + (err.message || err) };
       }
-      fechaFin = meta?.fecha_rol_fin || null;
-    } catch (_) { /* opcional */ }
-
-    const path = `roles_servicio/${fecha}_${Date.now()}_${segmentoRuta(file.name, "rol.pdf")}`;
-    const { error: upErr } = await supabase.storage.from("notas").upload(path, file, { upsert: false });
-    if (upErr) throw upErr;
-    const { error } = await supabase.from("roles_servicio").upsert({
-      fecha, fecha_fin: fechaFin, archivo_path: path, archivo_nombre: file.name,
-      texto_extraido: texto, subido_por: state.session.user.id, updated_at: new Date().toISOString(),
-    }, { onConflict: "fecha" });
-    if (error) throw error;
-    e.target.reset();
-    statusEl.textContent = "✓ Rol guardado.";
-    setTimeout(() => statusEl.classList.add("hidden"), 2500);
-    await loadRolesServicio();
-  } catch (err) {
-    console.error(err);
-    errEl.textContent = "No se pudo subir el rol: " + (err.message || err);
-    errEl.classList.remove("hidden");
-    statusEl.classList.add("hidden");
+      rolesLoteFilas.push(fila);
+      revisarRolesLote();
+      renderRolesLote();
+    }
+    statusEl.textContent = "Revise las fechas y pulse «Guardar».";
   } finally {
-    ocuparBoton(btn, false);
+    ocuparRolesLote(false);
+  }
+});
+
+async function guardarRolServicio({ fecha, fechaFin, file, texto }) {
+  const anterior = (state.rolesServicio || []).find((r) => r.fecha === fecha);
+  const path = `roles_servicio/${fecha}_${Date.now()}_${segmentoRuta(file.name, "rol.pdf")}`;
+  const { error: upErr } = await supabase.storage.from("notas").upload(path, file, { upsert: false });
+  if (upErr) throw upErr;
+  const { error } = await supabase.from("roles_servicio").upsert({
+    fecha, fecha_fin: fechaFin || null, archivo_path: path, archivo_nombre: file.name,
+    texto_extraido: texto, subido_por: state.session.user.id, updated_at: new Date().toISOString(),
+  }, { onConflict: "fecha" });
+  if (error) {
+    try { await supabase.storage.from("notas").remove([path]); } catch (_) {}
+    throw error;
+  }
+  // El archivo del rol reemplazado ya no lo usa nadie.
+  if (anterior?.archivo_path && anterior.archivo_path !== path) {
+    try { await supabase.storage.from("notas").remove([anterior.archivo_path]); } catch (_) {}
+  }
+}
+
+$("rolForm")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (rolesLoteOcupado) return;
+  const errEl = $("rolFormError");
+  const statusEl = $("rolFormStatus");
+  errEl.classList.add("hidden");
+  revisarRolesLote();
+  renderRolesLote();
+  const aGuardar = filasParaGuardar(rolesLoteFilas);
+  if (!aGuardar.length) {
+    errEl.textContent = rolesLoteFilas.length
+      ? "No hay roles listos para guardar: corrija las fechas marcadas o quítelos de la lista."
+      : "Elija uno o varios archivos de rol.";
+    errEl.classList.remove("hidden");
+    return;
+  }
+  const reemplazos = aGuardar.filter((f) => f.estado === "reemplaza").length;
+  if (reemplazos && !confirm(`${reemplazos} rol(es) reemplazarán al que ya estaba guardado para esa fecha. ¿Continuar?`)) return;
+  ocuparRolesLote(true);
+  const fallidos = [];
+  let guardados = 0;
+  try {
+    statusEl.classList.remove("hidden");
+    for (const [n, f] of aGuardar.entries()) {
+      statusEl.textContent = `Guardando ${n + 1} de ${aGuardar.length}: ${f.nombre}...`;
+      try {
+        await guardarRolServicio(f);
+        guardados++;
+        rolesLoteFilas = rolesLoteFilas.filter((x) => x !== f);
+      } catch (err) {
+        console.error(err);
+        fallidos.push(`${f.nombre}: ${err.message || err}`);
+      }
+    }
+    await loadRolesServicio();
+    revisarRolesLote();
+    renderRolesLote();
+    statusEl.textContent = `✓ ${guardados} rol(es) guardado(s).`
+      + (rolesLoteFilas.length ? ` Quedan ${rolesLoteFilas.length} en la lista por revisar.` : "");
+    if (fallidos.length) {
+      errEl.textContent = "No se pudieron guardar: " + fallidos.join(" · ");
+      errEl.classList.remove("hidden");
+    }
+    if (!rolesLoteFilas.length) {
+      $("rolArchivo").value = "";
+      setTimeout(() => { if (!rolesLoteFilas.length) statusEl.classList.add("hidden"); }, 4000);
+    }
+  } finally {
+    ocuparRolesLote(false);
   }
 });
 

@@ -502,22 +502,23 @@
     <div class="view-header">
       <div>
         <h2>Roles de servicio</h2>
-        <p class="muted view-subtitle">Suba el rol de cada día. Al registrar una falta, la app toma el puesto del investigado del rol de esa fecha, sin volver a subir el archivo.</p>
+        <p class="muted view-subtitle">Suba los roles de servicio (uno o varios a la vez). Al registrar una falta, la app toma el puesto del investigado del rol de esa fecha, sin volver a subir el archivo.</p>
       </div>
     </div>
     <section class="detail-card">
-      <form id="rolForm" class="grid-2">
-        <label>Fecha del rol (día en que arranca el servicio)
-          <input type="date" id="rolFecha" required />
+      <form id="rolForm">
+        <label>Roles de servicio (PDF o foto) — puede seleccionar varios a la vez
+          <input type="file" id="rolArchivo" accept="application/pdf,image/*" multiple />
         </label>
-        <label>Archivo del rol (PDF/imagen)
-          <input type="file" id="rolArchivo" accept="application/pdf,image/*" required />
-        </label>
+        <p class="muted small">La fecha de cada rol se lee sola del encabezado («DEL 10SET26 AL 11SET26»). Si no se deja leer, se toma del nombre del archivo; si tampoco, la escribe usted en la lista. Revise la lista y pulse «Guardar».</p>
+        <p id="rolFormStatus" class="muted small hidden" aria-live="polite"></p>
+        <div id="rolLoteResumen"></div>
+        <div id="rolLoteLista"></div>
         <p id="rolFormError" class="error hidden" role="alert"></p>
-        <div class="modal-actions" style="justify-content:flex-start; grid-column:1/-1; margin:0">
-          <button type="submit" class="btn-primary">Subir rol</button>
+        <div id="rolLoteAcciones" class="modal-actions hidden" style="justify-content:flex-start; margin:0">
+          <button type="button" id="btnCancelarRolLote" class="btn-ghost">Cancelar</button>
+          <button type="submit" id="btnGuardarRolLote" class="btn-primary">Guardar roles</button>
         </div>
-        <p id="rolFormStatus" class="muted small hidden" style="grid-column:1/-1"></p>
       </form>
     </section>
     <div class="table-wrap">
