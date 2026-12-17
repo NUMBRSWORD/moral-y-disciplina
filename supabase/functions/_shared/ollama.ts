@@ -27,17 +27,28 @@ async function generar(model: string, messages: object[], maxTokens: number, for
     const necesario = Math.max(contexto ?? 0, Math.ceil(JSON.stringify(messages).length / 3) + salida + 256);
     if (necesario > CONTEXTO_LOCAL_MAXIMO) throw new Error("Texto demasiado largo para el modelo local.");
     const grande = necesario > CONTEXTO_LOCAL;
-    Object.assign(opciones, {num_predict:salida, num_ctx:grande ? CONTEXTO_LOCAL_MAXIMO : CONTEXTO_LOCAL, ...(grande ? {} : {num_gpu:99})});
+    // También con 16384 se pide la tarjeta entera. Medido en la PC (RTX 3050 de 4 GB, 16/12): qwen3:4b
+    // cabe al 100 % (3,8 GB) y un rol de servicio largo tarda 22 s en vez de 40 s; antes Ollama lo
+    // partía 54 % tarjeta / 46 % procesador y esas lecturas pasaban del corte de 30 s de Supabase.
+    Object.assign(opciones, {num_predict:salida, num_ctx:grande ? CONTEXTO_LOCAL_MAXIMO : CONTEXTO_LOCAL, num_gpu:99});
     // Todas las funciones esperan JSON; sin pedirlo, qwen llegó a escribir 3 minutos sin cerrar el objeto.
     format ??= "json";
   }
   const corte = limiteLocal.getStore();
-  const respuesta = await fetch("http://127.0.0.1:11434/api/chat", {
+  const pedir = () => fetch("http://127.0.0.1:11434/api/chat", {
     method:"POST", redirect:"error", headers:{"Content-Type":"application/json"},
     signal:AbortSignal.any([AbortSignal.timeout(240000), ...(corte ? [corte] : [])]),
     body:JSON.stringify({model, messages, stream:false, keep_alive:"30m", ...(model.startsWith("qwen") ? {think:false} : {}),
       ...(format ? {format} : {}), options:opciones})
   });
+  let respuesta = await pedir();
+  // Si con el contexto grande no cupo en la tarjeta (otra aplicación la ocupa), se intenta una vez
+  // más dejando que Ollama reparta entre tarjeta y procesador, como antes.
+  if (!respuesta.ok && opciones.num_ctx === CONTEXTO_LOCAL_MAXIMO && opciones.num_gpu !== undefined) {
+    await respuesta.body?.cancel();
+    delete opciones.num_gpu;
+    respuesta = await pedir();
+  }
   if (!respuesta.ok) throw new Error("Ollama no pudo procesar el documento.");
   return await respuesta.json();
 }

@@ -634,6 +634,14 @@ kbd {
 }
 .toast.is-error { border-color: var(--danger); }
 .toast.is-ok { border-color: var(--accent); }
+/* Espera de la IA de la oficina: con un punto que late para que se note que sigue trabajando */
+.toast.is-ia { border-color: var(--accent); display: flex; align-items: center; gap: 10px; }
+.toast.is-ia::before {
+  content: ""; flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--accent);
+  animation: latido-ia 1.2s ease-in-out infinite;
+}
+@keyframes latido-ia { 50% { opacity: 0.25; transform: scale(0.7); } }
+@media (prefers-reduced-motion: reduce) { .toast.is-ia::before { animation: none; } }
 
 /* Revisión previa a generar un documento */
 .revision-section { margin-bottom: 18px; }

@@ -1,17 +1,20 @@
 import { recorrerDocumento, mostrarCampos, confirmarDescargo } from "./lib/lectorComparado.js";
 import { prepararConsultas, comprobarPuntos, textoDelBorrador } from "./lib/revisionDescargo.js";
-import { pasoTrasDescargo, resumenDescargoInsuficiente } from "./lib/encadenado.js";
+import { pasoTrasDescargo, pasoAlAbrirConDescargo, resumenDescargoInsuficiente } from "./lib/encadenado.js";
 import { revisarCoherencia } from "./lib/coherenciaSancion.js";
 import { limpiarDatosDeAnexos, contarDatosDeAnexos } from "./lib/datosAnexos.js";
 import { textoComputoPlazo } from "./lib/plazoDescargo.js";
+import { antecedentesDelInvestigado } from "./lib/antecedentes.js";
+import { archivoPorNotificar, estadoApelacion } from "./lib/cierre.js";
 import { transporteIA } from "./lib/iaOficina.js";
+import { textoEspera } from "./lib/esperaIA.js";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.116.0";
 import * as pdfjsLib from "https://esm.sh/pdfjs-dist@4.6.82/build/pdf.mjs";
 import { SUPABASE_URL, SUPABASE_ANON_KEY, VAPID_PUBLIC_KEY } from "./config.js";
 import saveAs from "https://esm.sh/file-saver@2.0.5";
 import { renderizarImputacionDocx, construirDatosImputacion, puedeGenerarImputacion, buscarOficialConstato, tokens } from "./lib/imputacion.js";
 import { renderizarActaNoDescargoDocx, construirDatosActaNoDescargo, puedeGenerarActaNoDescargo, plazoDescargoVencido, fechaLimiteDescargo } from "./lib/actaNoDescargo.js";
-import { renderizarOrdenSancionDocx, construirDatosOrdenSancion, puedeGenerarOrdenSancion, opcionesTercio, opcionSugerida, analisisConPrincipios, buildCasoConcreto, analisisSinDescargoDefault, ordenSinDescargoDesactualizada, textoInicialSancion } from "./lib/ordenSancion.js";
+import { renderizarOrdenSancionDocx, construirDatosOrdenSancion, puedeGenerarOrdenSancion, faltaParaOrdenSancion, opcionesTercio, opcionSugerida, analisisConPrincipios, buildCasoConcreto, analisisSinDescargoDefault, ordenSinDescargoDesactualizada, textoInicialSancion } from "./lib/ordenSancion.js";
 import { renderizarArchivoLeveDocx, puedeGenerarArchivoLeve } from "./lib/archivoLeve.js";
 import { renderizarInformeAdministrativoDocx, puedeGenerarInformeAdministrativo, diasDeAusencia, INFRACCIONES_GRAVES } from "./lib/informeAdministrativo.js";
 import { cargarDocxDeps } from "./lib/docxDeps.js";
@@ -24,7 +27,6 @@ import { completarCandidatos, buscarReincorporada, mismoEfectivo, elegirNotaPend
 import { PERIODO_ACUMULADO, agruparPersonas, buscarPersonas, formatearDuracionHoras, resumenDelMes, resumenPersona } from "./lib/personas.js";
 import { restaurarNombres, seudonimizarInvestigados } from "./lib/privacidad.js";
 import { fechaLima, hoyLima, horaLima } from "./lib/fechas.js";
-import { detectarFechaRol, necesitaIA, revisarLote, filasParaGuardar, TEXTO_ORIGEN } from "./lib/rolesLote.js";
 import { DIAS_MINIMOS, INDETERMINADO, INICIO_INFORME, REMUNERACION, cumpleMinimo, descuentoDeNotas, formatearSoles, textoDescuento, textoDias } from "./lib/descuento.js";
 import { esClaveInicial, validarClaveNueva } from "./lib/acceso.js";
 import { esCuentaCip, cipDeCuenta, vistaDeAcceso, validarSolicitud, organizarCuentas } from "./lib/cuentas.js";
@@ -39,7 +41,40 @@ import { normalizarNumeroOficio, codigoDeArchivo, listoParaArchivar, casosPorArc
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = "https://esm.sh/pdfjs-dist@4.6.82/build/pdf.worker.mjs";
 
-const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { global: { fetch: transporteIA(SUPABASE_URL) } });
+const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY,
+  { global: { fetch: transporteIA(SUPABASE_URL, { alEmpezar: empiezaEsperaIA, alTerminar: terminaEsperaIA }) } });
+
+// Aviso flotante mientras la IA de la oficina trabaja (15 s a 1 min): qué hace, cuánto lleva y
+// cuánto suele tardar, actualizado cada segundo. Antes se veía un texto fijo y parecía colgada.
+// Solo aparece si la espera pasa de 1,5 s (las consultas rápidas no parpadean).
+const esperasIA = new Map();
+let avisoEsperaIA = null, relojEsperaIA = null, idEsperaIA = 0;
+function empiezaEsperaIA(nombre) {
+  esperasIA.set(++idEsperaIA, { nombre, inicio: Date.now() });
+  relojEsperaIA ??= setInterval(pintarEsperaIA, 1000);
+  setTimeout(pintarEsperaIA, 1500);
+}
+function terminaEsperaIA(nombre) {
+  const id = [...esperasIA].find(([, e]) => e.nombre === nombre)?.[0];
+  if (id !== undefined) esperasIA.delete(id);
+  if (!esperasIA.size) {
+    clearInterval(relojEsperaIA); relojEsperaIA = null;
+    avisoEsperaIA?.remove(); avisoEsperaIA = null;
+  }
+}
+function pintarEsperaIA() {
+  const masAntigua = [...esperasIA.values()][0];
+  if (!masAntigua || Date.now() - masAntigua.inicio < 1500) return;
+  const cont = document.getElementById("toasts");
+  if (!cont) return;
+  if (!avisoEsperaIA) {
+    avisoEsperaIA = document.createElement("div");
+    avisoEsperaIA.className = "toast is-ia";
+    avisoEsperaIA.setAttribute("role", "status");
+    cont.appendChild(avisoEsperaIA);
+  }
+  avisoEsperaIA.textContent = textoEspera(masAntigua.nombre, (Date.now() - masAntigua.inicio) / 1000, esperasIA.size);
+}
 // Dentro de la app Android la página recibe su configuración antes de cargar.
 // Allí el inicio, las políticas y el token son pantallas nativas: la web no los repite.
 const EN_APP_ANDROID = !!window.__faltosConfig;
@@ -1240,6 +1275,19 @@ $("cambiarClaveForm").addEventListener("submit", async (e) => {
 async function loadNotas() {
   return cargarNotasCompletas();
 }
+// nota_id -> primera vez que se generó la Imputación en la app. Sirve para los
+// casos que quedaron sin fecha de notificación (antes, cuando la descargaba un
+// oficial, la fecha no se guardaba): la bandeja y el detalle proponen esa
+// fecha para registrarla con un clic. La RLS ya limita qué filas ve cada uno.
+let imputacionesGeneradas = new Map();
+async function cargarImputacionesGeneradas() {
+  const { data, error } = await supabase.from("documentos_generados")
+    .select("nota_id, generado_at").eq("tipo", "imputacion").order("generado_at", { ascending: true });
+  if (error) { console.error(error); return; }
+  const mapa = new Map();
+  for (const d of data || []) if (d.nota_id && !mapa.has(d.nota_id)) mapa.set(d.nota_id, d.generado_at);
+  imputacionesGeneradas = mapa;
+}
 const cargarNotasCompletas = cargaCompartida(async () => {
   const usuario = state.session?.user?.id;
   let data;
@@ -1248,6 +1296,7 @@ const cargarNotasCompletas = cargaCompartida(async () => {
       .select("*, expedientes(*)").order("fecha_falta", { ascending: false }).order("id"));
     if (!usuario || usuario !== state.session?.user?.id) return false;
     if (!await cargarRemisiones()) return false;
+    await cargarImputacionesGeneradas();
   } catch (error) {
     toast("No se pudieron actualizar los expedientes. Compruebe su conexión y vuelva a intentar.");
     return false;
@@ -1325,8 +1374,13 @@ function obtenerAccionesPrioritariasNotas() {
         detalle: "Adjunte la HT que DIVOPUS devolvió recepcionada, para cerrar la remisión." }];
     }
     if (nota.archivo_leve_generada_at) {
-      // Archivado sin sanción: caso concluido, no debe seguir sugiriendo
-      // "Preparar Orden de Sanción" solo porque fecha_descargo está presente.
+      // Archivado sin sanción: no debe seguir sugiriendo "Preparar Orden de
+      // Sanción" solo porque fecha_descargo está presente. Lo único que queda
+      // es notificar la Resolución de Archivo con cargo.
+      if (archivoPorNotificar(nota)) {
+        return [{ nota, nombre, prioridad: 0.4, tipo: "Notificar la Resolución de Archivo", clase: "is-pending",
+          detalle: "Entregue la Resolución de Archivo con cargo y registre la fecha en que el efectivo la firmó." }];
+      }
       return [];
     }
     if (nota.orden_sancion_generada_at && !nota.orden_notificada_at) {
@@ -1340,6 +1394,12 @@ function obtenerAccionesPrioritariasNotas() {
     }
     if (nota.fecha_descargo && !nota.orden_sancion_generada_at) {
       return [{ nota, nombre, prioridad: 2, tipo: "Preparar Orden de Sanción", detalle: "El descargo ya fue registrado. Complete el análisis y genere la Orden.", clase: "is-ready" }];
+    }
+    if (nota.fecha_reincorporacion && !nota.imputacion_generada_at && imputacionesGeneradas.has(nota.id)) {
+      // La Imputación ya se generó pero el caso quedó sin fecha de notificación:
+      // sin ella no corre el plazo de descargo y el caso no avanza nunca.
+      const generada = formatDate(fechaLima(imputacionesGeneradas.get(nota.id)));
+      return [{ nota, nombre, prioridad: 2.5, tipo: "Pendiente de firma", detalle: `La Imputación se generó el ${generada}. Cuando el efectivo firme, registre la fecha de la firma: sin ella el plazo de descargo no corre.`, clase: "is-pending" }];
     }
     if (nota.fecha_reincorporacion && !nota.imputacion_generada_at) {
       return [{ nota, nombre, prioridad: 3, tipo: "Generar imputación", detalle: "Verifique los datos y genere la notificación de imputación.", clase: "is-pending" }];
@@ -1821,12 +1881,12 @@ async function handleDescargarImputacion(nota, btnEl) {
     const nombreArchivo = nombreArchivoDocumento("IMPUTACION LEVE", nota);
     saveAs(blob, nombreArchivo);
     registrarVersionDocumento(nota.id, "imputacion", blob, nombreArchivo);
-    // Se registra la primera vez que se genera/descarga: es la fecha que se usa
-    // como notificación al investigado para contar el plazo de descargo.
+    // Descargar NO es notificar: la notificación es el día en que el efectivo
+    // firma la Imputación, y ese día se registra aparte en «Fecha de
+    // notificación». Mientras tanto el caso queda «Pendiente de firma».
     if (!nota.imputacion_generada_at) {
-      const ahora = new Date().toISOString();
-      const { error } = await supabase.from("notas_informativas").update({ imputacion_generada_at: ahora }).eq("id", nota.id);
-      if (!error) nota.imputacion_generada_at = ahora;
+      if (!imputacionesGeneradas.has(nota.id)) imputacionesGeneradas.set(nota.id, new Date().toISOString());
+      toast("Imputación descargada. Cuando el efectivo la firme, registre la fecha de la firma en «Fecha de notificación»: desde ese día corre el plazo de descargo.");
     }
   } catch (err) {
     console.error(err);
@@ -2146,7 +2206,7 @@ function revisarExpediente(nota, tipo) {
   if (cons) avisos.push(`Por el tiempo ausente (${formatearHorasFalto(nota) || "?"}) el código esperado sería ${cons.sugerido}, pero está ${cons.actual}. Verifique fechas y horas.`);
 
   if (tipo === "acta" || tipo === "orden") {
-    if (!nota.imputacion_generada_at) bloqueos.push("La Imputación aún no se ha notificado (no se ha descargado por primera vez).");
+    if (!nota.imputacion_generada_at) bloqueos.push("Falta la fecha de notificación de la Imputación (día en que el efectivo la firmó).");
   }
   if (tipo === "acta") {
     if (nota.fecha_descargo) bloqueos.push("El investigado sí presentó descargo: no corresponde el Acta de No Descargo.");
@@ -2158,7 +2218,11 @@ function revisarExpediente(nota, tipo) {
     if (nota.fecha_descargo && esResumenDescargoInsuficiente(descargoActual)) {
       avisos.push("Hay descargo presentado pero sin resumen: use «Revisar descargo con fuentes» o escríbalo usted antes de generar la Orden.");
     }
-    if (!document.querySelector('input[name="sancionTercio"]:checked')) avisos.push("Aún no ha elegido el tercio de la sanción.");
+    const tercioMarcado = document.querySelector('input[name="sancionTercio"]:checked')?.value;
+    if (!tercioMarcado) avisos.push("Aún no ha elegido el tercio de la sanción.");
+    else if (sugerenciaTercio?.notaId === nota.id && sugerenciaTercio.value !== tercioMarcado) {
+      avisos.push(`La IA sugirió ${sugerenciaTercio.label}; usted marcó otro tercio. La decisión es suya: revise que el análisis explique por qué.`);
+    }
     if (!($("sSancionAnalisis")?.value || "").trim()) avisos.push("El Análisis y Evaluación está vacío.");
   }
   return { bloqueos, avisos };
@@ -2250,7 +2314,7 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ---------- Nota detail ----------
-async function openNotaDetail(id) {
+async function openNotaDetail(id, { autoIA = true } = {}) {
   const { data: nota, error } = await supabase
     .from("notas_informativas")
     .select("*, expedientes(*)")
@@ -2260,6 +2324,36 @@ async function openNotaDetail(id) {
   state.currentNotaId = id;
   await renderNotaDetail(nota);
   showView("view-nota-detail");
+  if (autoIA) lanzarIADescargoAlAbrir(nota);
+}
+
+// Un descargo que llegó sin pasar por el formulario de la página (subido por
+// Telegram) no disparaba la lectura con IA: el oficial encontraba el resumen y el
+// análisis en blanco y tenía que buscar tres botones. Al abrir el caso se lanza
+// la misma cadena que al registrar el descargo aquí (lib/encadenado.js decide
+// cuándo: nunca pisa lo escrito ni insiste si ya se intentó en esta sesión).
+const iaDescargoIntentada = new Set();
+const claveSinIADescargo = (notaId) => `ia-descargo-no:${notaId}`;
+function lanzarIADescargoAlAbrir(nota) {
+  if (!nota.fecha_descargo || state.currentNotaId !== nota.id) return;
+  const btn = $("btnRedactarIA");
+  if (!btn || btn.disabled) return;
+  let sinIA = false;
+  try { sinIA = localStorage.getItem(claveSinIADescargo(nota.id)) === "1"; } catch (_) { /* sin almacenamiento */ }
+  const paso = pasoAlAbrirConDescargo({
+    archivo: !!nota.archivo_descargo_path,
+    orden: !!nota.orden_sancion_generada_at,
+    resumen: $("sSancionDescargo")?.value || "",
+    analisis: $("sSancionAnalisis")?.value || "",
+    borradorLocal: ["descargo", "analisis"].some((c) => !!leerBorrador(nota.id, c)?.texto?.trim()),
+    yaIntentado: iaDescargoIntentada.has(nota.id),
+    sinIA,
+  });
+  if (!paso.leer) return;
+  iaDescargoIntentada.add(nota.id);
+  toast("🤖 Este caso tiene un descargo sin analizar: la IA de la oficina está preparando el resumen y el análisis para que usted los revise.");
+  encargoTrasDescargo = paso;
+  btn.click();
 }
 
 async function fileLinkHtml(bucket, path, name) {
@@ -2279,6 +2373,8 @@ async function renderNotaDetail(nota) {
   const expArchivo = exp ? await fileLinkHtml("expedientes", exp.archivo_expediente_path, exp.archivo_expediente_nombre) : "";
   const descargoArchivo = await fileLinkHtml("notas", nota.archivo_descargo_path, nota.archivo_descargo_nombre);
   const ordenNotifArchivo = await fileLinkHtml("notas", nota.archivo_orden_notificacion_path, nota.archivo_orden_notificacion_nombre);
+  const archivoNotifArchivo = nota.archivo_leve_notificacion_path
+    ? await fileLinkHtml("notas", nota.archivo_leve_notificacion_path, nota.archivo_leve_notificacion_nombre) : "";
 
   const { data: versionesDocs } = await supabase
     .from("documentos_generados")
@@ -2321,6 +2417,10 @@ async function renderNotaDetail(nota) {
   const plazoVencido = plazoDescargoVencido(nota);
   const fechaLimite = fechaLimiteDescargo(nota);
   const puedeSancion = puedeGenerarOrdenSancion(nota, state.efectivos);
+  const faltasOrden = puedeSancion ? [] : faltaParaOrdenSancion(nota, state.efectivos);
+  const primeraImputacion = imputacionesGeneradas.get(nota.id)
+    || (versionesDocs || []).filter((v) => v.tipo === "imputacion").map((v) => v.generado_at).sort()[0];
+  const imputacionGeneradaSinFecha = !nota.imputacion_generada_at && primeraImputacion ? fechaLima(primeraImputacion) : null;
   const opcionesSancion = opcionesTercio(nota.codigo_infraccion) || [];
   const puedeArchivo = puedeGenerarArchivoLeve(nota, state.efectivos);
   const avisoConsistencia = verificarConsistenciaCodigo(nota);
@@ -2426,17 +2526,18 @@ async function renderNotaDetail(nota) {
     <div class="detail-card">
       <h3>Acta de No Descargo</h3>
       <div class="detail-field" style="margin-bottom:14px">
-        <div class="label">Fecha de notificación de la Imputación</div>
+        <div class="label">Fecha de notificación de la Imputación (día de la firma del efectivo)</div>
         <div class="value">
           <form id="notificacionForm" class="inline-edit">
-            <input type="date" id="fNotificacion" value="${nota.imputacion_generada_at ? fechaLima(nota.imputacion_generada_at) : ""}" required />
+            <input type="date" id="fNotificacion" value="${nota.imputacion_generada_at ? fechaLima(nota.imputacion_generada_at) : ""}" max="${hoyLima()}" required />
             <button type="submit" class="btn-secondary">Guardar</button>
           </form>
           <p id="notificacionMsg" class="error small hidden" role="alert"></p>
         </div>
       </div>
       ${!nota.imputacion_generada_at ? `
-        <p class="muted small">Registre la fecha en que notificó la Imputación para calcular el plazo de descargo.</p>
+        ${imputacionGeneradaSinFecha ? `<p class="ai-box ai-box-warning">✍ Pendiente de firma: la Imputación se generó el <strong>${formatDate(imputacionGeneradaSinFecha)}</strong>. Cuando el efectivo la firme, escriba arriba el día de la firma y pulse «Guardar».</p>` : ""}
+        <p class="muted small">La fecha de notificación es el día en que el efectivo firmó la Imputación; desde ahí se cuenta el plazo de descargo.</p>
       ` : nota.fecha_descargo ? `
         <p class="muted small">El investigado sí presentó descargo — no corresponde generar el acta.</p>
         <div class="detail-grid">
@@ -2505,7 +2606,8 @@ async function renderNotaDetail(nota) {
           </div>
         </form>
         ${nota.orden_sancion_generada_at ? `<p class="muted small">Generada por última vez el ${formatDate(fechaLima(nota.orden_sancion_generada_at))}.</p>` : ""}
-      ` : `<p class="muted small">Para generar la Orden de Sanción, verifique que el oficial que constató la falta y el investigado estén registrados en Efectivos.</p>`}
+      ` : `<p class="muted small">Todavía no se puede generar la Orden de Sanción. Falta:</p>
+        <ul class="muted small">${faltasOrden.map((f) => `<li>${escapeHtml(f)}</li>`).join("")}</ul>`}
     </div>
     ` : ""}
 
@@ -2526,6 +2628,31 @@ async function renderNotaDetail(nota) {
         </form>
         ${nota.archivo_leve_generada_at ? `<p class="muted small">Generado por última vez el ${formatDate(fechaLima(nota.archivo_leve_generada_at))}.</p>` : ""}
       ` : `<p class="muted small">Para generarlo, verifique que el oficial que constató la falta esté registrado en Efectivos.</p>`}
+    </div>
+    ` : ""}
+
+    ${(isAdmin || esDuenoDeLaNota) && nota.archivo_leve_generada_at ? `
+    <div class="detail-card">
+      <h3>Notificación de la Resolución de Archivo</h3>
+      ${nota.archivo_leve_notificada_at ? `
+        <p class="campo-guardado">✓ Notificada el ${formatDate(fechaLima(nota.archivo_leve_notificada_at))}. El procedimiento queda cerrado sin sanción.</p>
+        ${archivoNotifArchivo ? `<div class="detail-field"><div class="label">Cargo de notificación</div><div class="value">${archivoNotifArchivo}</div></div>`
+          : `<p class="muted small">Registrada sin cargo adjunto (caso archivado antes de este registro). Si tiene el cargo firmado, puede adjuntarlo abajo.</p>`}
+      ` : `
+        <p class="muted small">La Resolución de Archivo también se notifica al efectivo con cargo. Cuando la firme, suba el cargo firmado y registre la fecha de la firma. El plazo de 3 días hábiles para apelar corresponde solo a la Orden de Sanción.</p>
+      `}
+      ${!nota.archivo_leve_notificacion_path ? `
+        <form id="archivoNotifForm">
+          <label>Cargo de notificación firmado (PDF o foto)
+            <input type="file" id="fArchivoNotifArchivo" accept="application/pdf,image/*" required />
+          </label>
+          <label>Fecha de notificación (día en que el efectivo firmó)
+            <input type="date" id="fArchivoNotifFecha" required min="${fechaLima(nota.archivo_leve_generada_at)}" max="${hoyLima()}" value="${nota.archivo_leve_notificada_at ? fechaLima(nota.archivo_leve_notificada_at) : ""}" />
+          </label>
+          <p id="archivoNotifError" class="error hidden" role="alert"></p>
+          <button type="submit" class="btn-primary">${nota.archivo_leve_notificada_at ? "Adjuntar cargo" : "Registrar notificación"}</button>
+        </form>
+      ` : ""}
     </div>
     ` : ""}
 
@@ -2559,6 +2686,7 @@ async function renderNotaDetail(nota) {
       <h3>Cargo del expediente firmado</h3>
       ${nota.orden_notificada_at ? `
         <p class="muted small">Registrado el ${formatDate(fechaLima(nota.orden_notificada_at))}.</p>
+        <div id="apelacionCaso" class="muted small">Consultando el plazo de apelación…</div>
         ${ordenNotifArchivo ? `<div class="detail-field"><div class="label">Legajo firmado</div><div class="value">${ordenNotifArchivo}</div></div>` : ""}
         ${nota.archivo_descargo_path ? `<div class="detail-field"><div class="label">Descargo firmado (adjunto)</div><div class="value">${descargoArchivo}</div></div>` : ""}
       ` : ordenSinDescargoDesactualizada(nota) ? `
@@ -2675,6 +2803,8 @@ async function renderNotaDetail(nota) {
   $("btnRedactarIA")?.addEventListener("click", () => redactarConIA(nota));
   $("btnVerificarNotifIA")?.addEventListener("click", () => verificarNotificacionOrdenIA(nota));
   $("ordenNotifForm")?.addEventListener("submit", (e) => submitNotificacionOrden(e, nota));
+  $("archivoNotifForm")?.addEventListener("submit", (e) => submitNotificacionArchivo(e, nota));
+  if (nota.orden_notificada_at) void pintarApelacion(nota);
   $("btnGenerarOficioCaso")?.addEventListener("click", () => abrirOficio(nota));
   if (isAdmin) void pintarArchivoDelCaso(nota);
 
@@ -2751,6 +2881,7 @@ async function submitNotificacion(e, notaId) {
   msgEl.classList.add("hidden");
   const fecha = $("fNotificacion").value;
   if (!fecha) return;
+  if (fecha > hoyLima()) { msgEl.textContent = "La fecha de la firma no puede ser posterior a hoy."; msgEl.classList.remove("hidden"); return; }
   const { error } = await supabase.rpc("registrar_notificacion_imputacion", { p_nota_id: notaId, p_fecha: fecha });
   if (error) { msgEl.textContent = "Error: " + error.message; msgEl.classList.remove("hidden"); return; }
   openNotaDetail(notaId);
@@ -2891,8 +3022,9 @@ async function proponerResumenDelDescargo(nota, puntos, directivas, panel, boton
   const analisis = $("sSancionAnalisis");
   const resumen = $("sSancionDescargo");
   const inicial = { analisis: analisis.value, resumen: resumen.value };
+  const antecedentes = antecedentesDelInvestigado(nota, state.notas);
   boton.disabled = true;
-  estado.textContent = "Preparando el resumen del descargo…";
+  estado.textContent = "Preparando el resumen del descargo y la sugerencia de tercio…";
   try {
     const evidencia = textoDelBorrador(puntos);
     const { data, error } = await supabase.functions.invoke("redactar-analisis", {
@@ -2905,7 +3037,7 @@ async function proponerResumenDelDescargo(nota, puntos, directivas, panel, boton
         computoPlazo: textoComputoPlazo(nota),
         descargoNotas: limpiarDatosDeAnexos([...new Set([inicial.resumen, evidencia.resumen].filter(Boolean))].join("\n\n")),
         analisisNotas: [...new Set([evidencia.analisis, inicial.analisis].filter(Boolean))].join("\n\n"),
-        directivas, antecedentes: []
+        directivas, antecedentes
       }
     });
     if (error) throw new Error(await mensajeErrorFuncion(error));
@@ -2918,8 +3050,8 @@ async function proponerResumenDelDescargo(nota, puntos, directivas, panel, boton
     // señala «...»" una vez por cita y acababa dentro de la Orden.
     seccion.innerHTML = `<label>Propuesta de resumen del descargo
       <textarea rows="6"></textarea></label>
-      ${sugerido ? `<p>Sugerencia para revisión: ${escapeHtml(sugerido.label)}. Márquela usted si está de acuerdo.</p>` : ""}
       <button type="button" class="btn-secondary">Usar este resumen</button>`;
+    if (sugerido) mostrarSugerenciaTercio(nota, sugerido, data.tercio_razon, antecedentes);
     const caja = seccion.querySelector("textarea");
     caja.value = data.descargo_texto;
     const usar = seccion.querySelector("button");
@@ -2932,7 +3064,9 @@ async function proponerResumenDelDescargo(nota, puntos, directivas, panel, boton
       resumen.value = caja.value;
       guardarBorrador(nota.id, "descargo", resumen.value);
       usar.disabled = true;
-      estado.textContent = "Resumen incorporado. Marque ahora la sanción que corresponde y le preparo el análisis que la motiva.";
+      estado.textContent = sugerenciaTercio?.notaId === nota.id
+        ? "Resumen incorporado. Revise la sugerencia de tercio: acéptela o marque otro, y le preparo el análisis que lo motiva."
+        : "Resumen incorporado. Marque ahora la sanción que corresponde y le preparo el análisis que la motiva.";
     };
     usar.addEventListener("click", aplicar);
     panel.append(seccion);
@@ -2944,6 +3078,45 @@ async function proponerResumenDelDescargo(nota, puntos, directivas, panel, boton
     estado.textContent = "No se pudo preparar el resumen. " + (err.message || "");
     boton.disabled = false;
   }
+}
+
+// Sugerencia de tercio de la IA, con su razón. Es solo una propuesta: no marca
+// nada por su cuenta. El oficial la acepta con un clic (equivale a marcarla él)
+// o elige otro tercio; en ambos casos el análisis se redacta para lo que él
+// marque. La razón NO entra en la Orden: es para que decida informado.
+let sugerenciaTercio = null;
+function mostrarSugerenciaTercio(nota, opcion, razon, antecedentes) {
+  const form = $("sancionForm");
+  const primerRadio = form?.querySelector('input[name="sancionTercio"]');
+  if (!form || !primerRadio) return;
+  sugerenciaTercio = { notaId: nota.id, value: opcion.value, label: opcion.label };
+  $("sugerenciaTercioIA")?.remove();
+  const caja = document.createElement("div");
+  caja.id = "sugerenciaTercioIA";
+  caja.className = "ai-box";
+  const cuantos = antecedentes.length;
+  const notaAntecedentes = cuantos
+    ? `Antecedentes considerados: ${cuantos} sanción(es) anterior(es) (${antecedentes.map((a) => `${a.codigo_infraccion} del ${formatDate(a.fecha_falta)}`).join("; ")}).`
+    : "No se encontraron sanciones anteriores de esta persona.";
+  caja.innerHTML = `<p><strong>🤖 Tercio sugerido por la IA:</strong> ${escapeHtml(opcion.label)}</p>
+    ${razon?.trim() ? `<p><strong>Razón:</strong> ${escapeHtml(razon.trim())}</p>` : ""}
+    <p class="muted small">${escapeHtml(notaAntecedentes)}${state.role === "admin" ? "" : " (Solo se revisan los casos que usted puede ver.)"} Es una sugerencia: la decisión es suya.</p>
+    <div class="modal-actions" style="justify-content:flex-start">
+      <button type="button" class="btn-primary" id="btnAceptarTercioIA">Aceptar esta sugerencia</button>
+      <button type="button" class="btn-ghost" id="btnOtroTercio">Elegir otro tercio</button>
+    </div>`;
+  primerRadio.closest("label")?.before(caja);
+  caja.querySelector("#btnAceptarTercioIA").addEventListener("click", () => {
+    const radio = form.querySelector(`input[name="sancionTercio"][value="${CSS.escape(opcion.value)}"]`);
+    if (!radio) return;
+    radio.checked = true;
+    radio.dispatchEvent(new Event("change", { bubbles: true }));
+    caja.querySelector("#btnAceptarTercioIA").disabled = true;
+  });
+  caja.querySelector("#btnOtroTercio").addEventListener("click", () => {
+    primerRadio.focus();
+    primerRadio.scrollIntoView({ block: "center", behavior: "smooth" });
+  });
 }
 
 // Segundo tiempo: el oficial marcó la sanción y RECIÉN entonces se redacta el
@@ -2975,7 +3148,7 @@ async function redactarAnalisisTrasMarcar(nota, opcion) {
         descargoTexto: limpiarDatosDeAnexos(resumen?.value || ""),
         descargoNotas: limpiarDatosDeAnexos(resumen?.value || ""),
         analisisNotas: previo,
-        directivas: revision.directivas, antecedentes: []
+        directivas: revision.directivas, antecedentes: antecedentesDelInvestigado(nota, state.notas)
       }
     });
     if (error) throw new Error(await mensajeErrorFuncion(error));
@@ -3089,6 +3262,124 @@ async function submitNotificacionOrden(e, nota) {
     });
     if (error) { errEl.textContent = "Error: " + error.message; errEl.classList.remove("hidden"); return; }
     openNotaDetail(nota.id);
+  } finally {
+    ocuparBoton(btn, false);
+  }
+}
+
+function nombreArchivoSeguro(nombre) {
+  return String(nombre || "archivo").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^\w.-]+/g, "_").slice(-120) || "archivo";
+}
+
+async function submitNotificacionArchivo(e, nota) {
+  e.preventDefault();
+  const errEl = $("archivoNotifError");
+  errEl.classList.add("hidden");
+  const mostrar = (m) => { errEl.textContent = m; errEl.classList.remove("hidden"); };
+  const file = $("fArchivoNotifArchivo").files[0];
+  const fecha = $("fArchivoNotifFecha").value;
+  if (!file || !fecha) return;
+  if (fecha > hoyLima()) return mostrar("La fecha de notificación no puede ser posterior a hoy.");
+  if (fecha < fechaLima(nota.archivo_leve_generada_at)) return mostrar("La fecha de notificación no puede ser anterior a la Resolución de Archivo.");
+  const btn = e.target.querySelector("button[type=submit]");
+  ocuparBoton(btn, true, "Registrando...");
+  try {
+    const path = `${nota.id}/cargo_archivo_${Date.now()}_${nombreArchivoSeguro(file.name)}`;
+    const { error: upErr } = await supabase.storage.from("notas").upload(path, file);
+    if (upErr) return mostrar("Error al subir el archivo: " + upErr.message);
+    const { error } = await supabase.rpc("registrar_notificacion_archivo", {
+      p_nota_id: nota.id, p_fecha: fecha, p_archivo_path: path, p_archivo_nombre: file.name,
+    });
+    if (error) {
+      await supabase.storage.from("notas").remove([path]);
+      return mostrar(/registrar_notificacion_archivo|schema cache|does not exist/i.test(error.message)
+        ? "Falta aplicar en la base de datos el cambio de la notificación del archivo. Avise al administrador."
+        : "Error: " + error.message);
+    }
+    toast("Notificación de la Resolución de Archivo registrada.");
+    await loadNotas();
+    openNotaDetail(nota.id, { autoIA: false });
+  } finally {
+    ocuparBoton(btn, false);
+  }
+}
+
+// Plazo para apelar la Orden (3 días hábiles) y registro de la apelación, que
+// se presenta ante el superior. La tabla y el RPC ya existen y exigen haber
+// entrado con token (verificación en dos pasos); sin él no se puede saber si
+// hay apelación, así que no se afirma que la sanción esté firme.
+async function pintarApelacion(nota) {
+  const caja = $("apelacionCaso");
+  if (!caja) return;
+  let apelacion = null;
+  let consultada = false;
+  try {
+    const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+    if (aal?.currentLevel === "aal2") {
+      const { data, error } = await supabase.from("apelaciones_expediente").select("*").eq("nota_id", nota.id).maybeSingle();
+      if (!error) { apelacion = data; consultada = true; }
+    }
+  } catch (err) { console.error(err); }
+  if ($("apelacionCaso") !== caja || state.currentNotaId !== nota.id) return;
+  const est = estadoApelacion(nota, { apelacion });
+  if (!est) { caja.textContent = ""; return; }
+  const notificada = formatDate(fechaLima(nota.orden_notificada_at));
+  const plazo = `Plazo para apelar: 3 días hábiles desde la notificación (${notificada}); vence el <strong>${formatDate(est.limite)}</strong>. La apelación se presenta ante el superior.`;
+  const formulario = (titulo, aviso) => `
+    <details class="reception-documents"${est.estado === "vigente" ? " open" : ""}>
+      <summary class="btn-secondary">${titulo}</summary>
+      <form id="apelacionForm" class="reception-documents-body">
+        ${aviso ? `<p class="error small">${aviso}</p>` : ""}
+        <label>Escrito de apelación con el cargo de presentación ante el superior (PDF)
+          <input type="file" id="fApelacionArchivo" accept="application/pdf" required />
+        </label>
+        <p id="apelacionError" class="error hidden" role="alert"></p>
+        <button type="submit" class="btn-primary">Registrar apelación</button>
+      </form>
+    </details>`;
+  let html = `<h4>Apelación de la Orden de Sanción</h4><p class="muted small">${plazo}</p>`;
+  if (apelacion) {
+    const enlace = await fileLinkHtml("apelaciones-expediente", apelacion.archivo_path, apelacion.archivo_nombre);
+    html += `<p class="campo-guardado">✓ Apelación registrada el ${formatDate(fechaLima(apelacion.presentada_at))}, presentada ante el superior.</p>
+      <div class="detail-field"><div class="label">Escrito de apelación</div><div class="value">${enlace}</div></div>
+      ${est.fueraDePlazo ? `<p class="muted small">Se registró después del vencimiento del plazo: su admisibilidad la decide el superior.</p>` : ""}`;
+  } else if (!consultada) {
+    html += `<p class="muted small">${est.estado === "vigente" ? "⏳ El plazo está vigente." : "El plazo ya venció."} Para ver o registrar una apelación, entre con su token (verificación en dos pasos).</p>`;
+  } else if (est.estado === "vigente") {
+    html += `<p class="muted small">⏳ Plazo vigente. Si el efectivo apela, registre aquí su escrito.</p>` + formulario("Registrar apelación");
+  } else {
+    html += `<p class="campo-guardado">🔒 Sanción firme: el plazo venció el ${formatDate(est.limite)} sin apelación registrada.</p>`
+      + formulario("¿Se presentó una apelación? Regístrela", "El plazo ya venció: la apelación se registra igual y su admisibilidad la decide el superior.");
+  }
+  caja.className = "";
+  caja.innerHTML = html;
+  $("apelacionForm")?.addEventListener("submit", (e) => submitApelacion(e, nota));
+}
+
+async function submitApelacion(e, nota) {
+  e.preventDefault();
+  const errEl = $("apelacionError");
+  errEl.classList.add("hidden");
+  const mostrar = (m) => { errEl.textContent = m; errEl.classList.remove("hidden"); };
+  const file = $("fApelacionArchivo").files[0];
+  if (!file) return;
+  if (file.type !== "application/pdf") return mostrar("Adjunte el escrito en PDF.");
+  const uid = state.session?.user?.id;
+  if (!uid) return mostrar("Vuelva a iniciar sesión.");
+  const btn = e.target.querySelector("button[type=submit]");
+  ocuparBoton(btn, true, "Registrando...");
+  try {
+    const path = `${uid}/${nota.id}/apelacion_${Date.now()}.pdf`;
+    const { error: upErr } = await supabase.storage.from("apelaciones-expediente").upload(path, file, { contentType: "application/pdf" });
+    if (upErr) return mostrar("No se pudo subir el escrito: " + upErr.message);
+    const { error } = await supabase.rpc("presentar_apelacion_expediente", {
+      p_nota_id: nota.id, p_fecha_notificacion: fechaLima(nota.orden_notificada_at),
+      p_archivo_path: path, p_archivo_nombre: file.name,
+    });
+    if (error) return mostrar("Error: " + error.message);
+    toast("Apelación registrada.");
+    await pintarApelacion(nota);
   } finally {
     ocuparBoton(btn, false);
   }
@@ -3353,7 +3644,13 @@ async function submitDescargo(e, notaId) {
     });
 
     if (error) { errEl.textContent = "Error: " + error.message; errEl.classList.remove("hidden"); return; }
-    await openNotaDetail(notaId);
+    // Si desmarcó la casilla de IA, tampoco se lanza sola al volver a abrir el caso.
+    try {
+      if (leerConIA) localStorage.removeItem(claveSinIADescargo(notaId));
+      else localStorage.setItem(claveSinIADescargo(notaId), "1");
+    } catch (_) { /* sin almacenamiento */ }
+    iaDescargoIntentada.add(notaId);
+    await openNotaDetail(notaId, { autoIA: false });
     // Lo que antes había que pedir a mano, botón por botón: leer el escaneo,
     // cotejarlo y armar el borrador. Ahora lo pide el mismo clic de registrar.
     const paso = pasoTrasDescargo({
@@ -3593,194 +3890,53 @@ async function eliminarRolServicio(id, path) {
   loadRolesServicio();
 }
 
-// Subida en lote: el usuario elige uno o varios roles, la app lee la fecha de
-// cada uno (lib/rolesLote.js), muestra la lista para revisar y guarda todos.
-let rolesLoteFilas = [];
-let rolesLoteOcupado = false;
-
-const PILDORA_ROL = {
-  listo: ["pill-yes", "Listo"],
-  reemplaza: ["pill-warning", "Reemplaza"],
-  sin_fecha: ["pill-warning", "Falta la fecha"],
-  repetido: ["pill-danger", "Fecha repetida"],
-  error: ["pill-danger", "No se pudo leer"],
-};
-
-function ocuparRolesLote(ocupado) {
-  rolesLoteOcupado = ocupado;
-  for (const id of ["rolArchivo", "btnGuardarRolLote", "btnCancelarRolLote"]) if ($(id)) $(id).disabled = ocupado;
-  document.querySelectorAll(".rolLoteFecha, .rolLoteQuitar").forEach((el) => { el.disabled = ocupado; });
-}
-
-function revisarRolesLote() {
-  const guardadas = (state.rolesServicio || []).map((r) => r.fecha);
-  rolesLoteFilas = revisarLote(rolesLoteFilas, guardadas);
-}
-
-function renderRolesLote() {
-  const lista = $("rolLoteLista");
-  const resumen = $("rolLoteResumen");
-  if (!lista) return;
-  $("rolLoteAcciones").classList.toggle("hidden", rolesLoteFilas.length === 0);
-  if (!rolesLoteFilas.length) { lista.innerHTML = ""; resumen.innerHTML = ""; return; }
-  const guardables = filasParaGuardar(rolesLoteFilas).length;
-  const pendientes = rolesLoteFilas.length - guardables;
-  resumen.innerHTML = `<p class="muted small">${rolesLoteFilas.length} archivo(s): `
-    + `<span class="pill pill-yes">${guardables} listo(s) para guardar</span>`
-    + (pendientes ? ` <span class="pill pill-warning">${pendientes} por revisar</span>` : "") + `</p>`;
-  $("btnGuardarRolLote").textContent = guardables === 1 ? "Guardar 1 rol" : `Guardar ${guardables} roles`;
-  lista.innerHTML = rolesLoteFilas.map((f, i) => {
-    const [clase, etiqueta] = PILDORA_ROL[f.estado] || ["", f.estado];
-    const periodo = f.fechaFin ? ` · cubre hasta el ${formatDate(f.fechaFin)}` : "";
-    const origen = f.origen ? `Fecha ${TEXTO_ORIGEN[f.origen]}${periodo}.` : "";
-    return `
-      <div class="multi-efectivo-row" data-idx="${i}">
-        <div class="value" style="flex:1">
-          <div><strong>${escapeHtml(f.nombre)}</strong> <span class="pill ${clase}">${escapeHtml(etiqueta)}</span></div>
-          ${origen ? `<div class="muted small" style="margin-top:4px">${escapeHtml(origen)}</div>` : ""}
-          ${f.motivo ? `<div class="muted small">${escapeHtml(f.motivo)}</div>` : ""}
-          ${f.estado === "error" ? "" : `
-          <label class="muted small" style="display:block; margin-top:6px">Fecha del rol (día en que arranca el servicio)
-            <input type="date" class="rolLoteFecha" value="${escapeHtml(f.fecha || "")}" />
-          </label>`}
-        </div>
-        <button type="button" class="btn-ghost rolLoteQuitar" title="Quitar de la lista">Quitar</button>
-      </div>`;
-  }).join("");
-  lista.querySelectorAll(".multi-efectivo-row").forEach((fila) => {
-    const i = Number(fila.dataset.idx);
-    fila.querySelector(".rolLoteFecha")?.addEventListener("change", (ev) => {
-      // La fecha escrita a mano manda; el "hasta" leído ya no corresponde.
-      rolesLoteFilas[i] = { ...rolesLoteFilas[i], fecha: ev.target.value || null, fechaFin: null, origen: null };
-      revisarRolesLote();
-      renderRolesLote();
-    });
-    fila.querySelector(".rolLoteQuitar").addEventListener("click", () => {
-      rolesLoteFilas.splice(i, 1);
-      revisarRolesLote();
-      renderRolesLote();
-    });
-  });
-}
-
-function limpiarRolesLote() {
-  rolesLoteFilas = [];
-  $("rolArchivo").value = "";
-  $("rolFormError").classList.add("hidden");
-  $("rolFormStatus").classList.add("hidden");
-  renderRolesLote();
-}
-
-$("btnCancelarRolLote")?.addEventListener("click", () => { if (!rolesLoteOcupado) limpiarRolesLote(); });
-
-// Al elegir los archivos se leen enseguida: texto + fecha de cada rol.
-$("rolArchivo")?.addEventListener("change", async () => {
-  const archivos = Array.from($("rolArchivo").files || []);
-  if (!archivos.length || rolesLoteOcupado) return;
+$("rolForm")?.addEventListener("submit", async (e) => {
+  e.preventDefault();
   const errEl = $("rolFormError");
   const statusEl = $("rolFormStatus");
   errEl.classList.add("hidden");
   statusEl.classList.remove("hidden");
-  rolesLoteFilas = [];
-  renderRolesLote();
-  ocuparRolesLote(true);
+  const fecha = $("rolFecha").value;
+  const file = $("rolArchivo").files[0];
+  if (!fecha || !file) { errEl.textContent = "Elija la fecha y el archivo del rol."; errEl.classList.remove("hidden"); statusEl.classList.add("hidden"); return; }
+  const btn = e.target.querySelector("button[type=submit]");
+  ocuparBoton(btn, true, "Subiendo...");
   try {
-    for (const [n, file] of archivos.entries()) {
-      const prefijo = archivos.length > 1 ? `(${n + 1}/${archivos.length}) ${file.name}: ` : "";
-      const aviso = (m) => { statusEl.textContent = prefijo + m; };
-      aviso("leyendo...");
-      let fila;
-      try {
-        const esPdf = file.type === "application/pdf";
-        const texto = esPdf ? await extractPdfText(file, aviso) : await extractImagenTextoConOcr(file, aviso);
-        let ia = null;
-        if (necesitaIA(texto)) {
-          aviso("buscando la fecha con la IA...");
-          try { ia = await extraerPuestoRolIA(texto, "(verificación de fecha)", ""); } catch (err) { console.warn(err); }
-        }
-        fila = { nombre: file.name, file, texto, ...detectarFechaRol({ texto, nombre: file.name, ia }) };
-      } catch (err) {
-        console.error(err);
-        fila = { nombre: file.name, file, error: "No se pudo leer el archivo: " + (err.message || err) };
+    statusEl.textContent = "Leyendo el rol...";
+    const esPdf = file.type === "application/pdf";
+    const texto = esPdf
+      ? await extractPdfText(file, (m) => { statusEl.textContent = m; })
+      : await extractImagenTextoConOcr(file, (m) => { statusEl.textContent = m; });
+    // Deja que la IA confirme el periodo del encabezado (por si el usuario
+    // eligió mal la fecha); si falla, se queda con la fecha elegida.
+    let fechaFin = null;
+    try {
+      const meta = await extraerPuestoRolIA(texto, "(verificación de fecha)", fecha);
+      if (meta?.fecha_rol_inicio && meta.fecha_rol_inicio !== fecha) {
+        statusEl.textContent = `⚠ El encabezado del rol dice ${formatDate(meta.fecha_rol_inicio)}. Se guardará con la fecha que usted eligió (${formatDate(fecha)}); corríjala si no coincide.`;
       }
-      rolesLoteFilas.push(fila);
-      revisarRolesLote();
-      renderRolesLote();
-    }
-    statusEl.textContent = "Revise las fechas y pulse «Guardar».";
-  } finally {
-    ocuparRolesLote(false);
-  }
-});
+      fechaFin = meta?.fecha_rol_fin || null;
+    } catch (_) { /* opcional */ }
 
-async function guardarRolServicio({ fecha, fechaFin, file, texto }) {
-  const anterior = (state.rolesServicio || []).find((r) => r.fecha === fecha);
-  const path = `roles_servicio/${fecha}_${Date.now()}_${segmentoRuta(file.name, "rol.pdf")}`;
-  const { error: upErr } = await supabase.storage.from("notas").upload(path, file, { upsert: false });
-  if (upErr) throw upErr;
-  const { error } = await supabase.from("roles_servicio").upsert({
-    fecha, fecha_fin: fechaFin || null, archivo_path: path, archivo_nombre: file.name,
-    texto_extraido: texto, subido_por: state.session.user.id, updated_at: new Date().toISOString(),
-  }, { onConflict: "fecha" });
-  if (error) {
-    try { await supabase.storage.from("notas").remove([path]); } catch (_) {}
-    throw error;
-  }
-  // El archivo del rol reemplazado ya no lo usa nadie.
-  if (anterior?.archivo_path && anterior.archivo_path !== path) {
-    try { await supabase.storage.from("notas").remove([anterior.archivo_path]); } catch (_) {}
-  }
-}
-
-$("rolForm")?.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  if (rolesLoteOcupado) return;
-  const errEl = $("rolFormError");
-  const statusEl = $("rolFormStatus");
-  errEl.classList.add("hidden");
-  revisarRolesLote();
-  renderRolesLote();
-  const aGuardar = filasParaGuardar(rolesLoteFilas);
-  if (!aGuardar.length) {
-    errEl.textContent = rolesLoteFilas.length
-      ? "No hay roles listos para guardar: corrija las fechas marcadas o quítelos de la lista."
-      : "Elija uno o varios archivos de rol.";
-    errEl.classList.remove("hidden");
-    return;
-  }
-  const reemplazos = aGuardar.filter((f) => f.estado === "reemplaza").length;
-  if (reemplazos && !confirm(`${reemplazos} rol(es) reemplazarán al que ya estaba guardado para esa fecha. ¿Continuar?`)) return;
-  ocuparRolesLote(true);
-  const fallidos = [];
-  let guardados = 0;
-  try {
-    statusEl.classList.remove("hidden");
-    for (const [n, f] of aGuardar.entries()) {
-      statusEl.textContent = `Guardando ${n + 1} de ${aGuardar.length}: ${f.nombre}...`;
-      try {
-        await guardarRolServicio(f);
-        guardados++;
-        rolesLoteFilas = rolesLoteFilas.filter((x) => x !== f);
-      } catch (err) {
-        console.error(err);
-        fallidos.push(`${f.nombre}: ${err.message || err}`);
-      }
-    }
+    const path = `roles_servicio/${fecha}_${Date.now()}_${segmentoRuta(file.name, "rol.pdf")}`;
+    const { error: upErr } = await supabase.storage.from("notas").upload(path, file, { upsert: false });
+    if (upErr) throw upErr;
+    const { error } = await supabase.from("roles_servicio").upsert({
+      fecha, fecha_fin: fechaFin, archivo_path: path, archivo_nombre: file.name,
+      texto_extraido: texto, subido_por: state.session.user.id, updated_at: new Date().toISOString(),
+    }, { onConflict: "fecha" });
+    if (error) throw error;
+    e.target.reset();
+    statusEl.textContent = "✓ Rol guardado.";
+    setTimeout(() => statusEl.classList.add("hidden"), 2500);
     await loadRolesServicio();
-    revisarRolesLote();
-    renderRolesLote();
-    statusEl.textContent = `✓ ${guardados} rol(es) guardado(s).`
-      + (rolesLoteFilas.length ? ` Quedan ${rolesLoteFilas.length} en la lista por revisar.` : "");
-    if (fallidos.length) {
-      errEl.textContent = "No se pudieron guardar: " + fallidos.join(" · ");
-      errEl.classList.remove("hidden");
-    }
-    if (!rolesLoteFilas.length) {
-      $("rolArchivo").value = "";
-      setTimeout(() => { if (!rolesLoteFilas.length) statusEl.classList.add("hidden"); }, 4000);
-    }
+  } catch (err) {
+    console.error(err);
+    errEl.textContent = "No se pudo subir el rol: " + (err.message || err);
+    errEl.classList.remove("hidden");
+    statusEl.classList.add("hidden");
   } finally {
-    ocuparRolesLote(false);
+    ocuparBoton(btn, false);
   }
 });
 
@@ -6500,7 +6656,7 @@ let revisionPanel = 0;
 // al investigado (con su cargo firmado): en este módulo no queda nada más que
 // hacer salvo el cierre administrativo en Recepción.
 function notaConcluida(n) {
-  return !!n.orden_notificada_at || !!n.archivo_leve_generada_at;
+  return !!n.orden_notificada_at || (!!n.archivo_leve_generada_at && !archivoPorNotificar(n));
 }
 
 // Grave/Muy Grave (con texto legal ya cargado en INFRACCIONES_GRAVES): el
@@ -6521,11 +6677,11 @@ function estadoDeNota(n) {
   const remitidos = state.remisiones || [];
   if (esperaOficio(n, remitidos)) return "Expediente recibido, falta el oficio";
   if (esperaHojaDeTramite(n, remitidos)) return "Oficio hecho, falta la Hoja de Trámite";
-  if (n.archivo_leve_generada_at) return "Archivado (sin sanción)";
+  if (n.archivo_leve_generada_at) return archivoPorNotificar(n) ? "Archivo por notificar" : "Archivado (sin sanción)";
   if (notaConcluida(n)) return "Concluida";
   if (esGraveConTextoLegal(n)) return n.fecha_reincorporacion ? "Informe Administrativo (cerrado)" : "Informe Administrativo (en curso)";
   if (!n.fecha_reincorporacion) return "Reincorporación pendiente";
-  if (!n.imputacion_generada_at) return "Notificación pendiente";
+  if (!n.imputacion_generada_at) return imputacionesGeneradas.has(n.id) ? "Pendiente de firma" : "Notificación pendiente";
   if (n.orden_sancion_generada_at) return "Sanción generada";
   if (n.fecha_descargo) return "Con descargo, evaluando";
   if (plazoDescargoVencido(n)) return "Plazo vencido, pendiente";
@@ -6536,6 +6692,7 @@ function claseEstadoNota(n) {
   const remitidos = state.remisiones || [];
   if (esperaOficio(n, remitidos)) return "pill-warning";
   if (esperaHojaDeTramite(n, remitidos)) return "pill-info";
+  if (archivoPorNotificar(n)) return "pill-warning";
   if (notaConcluida(n)) return "pill-yes";
   if (esGraveConTextoLegal(n)) return "pill-warning";
   if (n.orden_sancion_generada_at) return "pill-yes";
@@ -6637,9 +6794,12 @@ function siguienteAccionNotaHtml(nota, isAdmin, actaGenerada) {
   } else if (!nota.fecha_reincorporacion) {
     titulo = "Registre la reincorporación";
     detalle = "Complete fecha, hora y N.º de nota de reincorporación para habilitar la Imputación.";
+  } else if (!imputacion && imputacionesGeneradas.has(nota.id)) {
+    icono = "firmar"; titulo = "Registre la fecha de firma"; tono = "is-ready";
+    detalle = "La Imputación ya se generó. Cuando el efectivo la firme, registre ese día en «Fecha de notificación»: desde ahí corre el plazo del descargo.";
   } else if (!imputacion) {
     icono = "descargar"; titulo = "Genere la Imputación"; tono = "is-ready";
-    detalle = "Revise los datos y descargue la Imputación; su descarga fija la fecha de notificación y arranca el plazo del descargo.";
+    detalle = "Revise los datos y descargue la Imputación. Cuando el efectivo la firme, registre la fecha de la firma: desde ahí corre el plazo del descargo.";
   } else if (!nota.fecha_descargo && !plazoVencido) {
     icono = "reloj"; titulo = "Espere o registre el descargo";
     detalle = `El plazo está vigente hasta el ${formatDate(fechaLimiteDescargo(nota))}. Si el investigado lo presenta antes, regístrelo aquí.`;
@@ -6707,6 +6867,7 @@ function cronologiaNotaHtml(nota) {
       { titulo: "Imputación / notificación", fecha: nota.imputacion_generada_at, estado: "completo" },
       { titulo: "Descargo", fecha: nota.fecha_descargo, estado: "completo" },
       { titulo: "Archivado sin sanción", fecha: nota.archivo_leve_generada_at, estado: "completo" },
+      { titulo: "Notificación del archivo", fecha: nota.archivo_leve_notificada_at, estado: nota.archivo_leve_notificada_at ? "completo" : "pendiente" },
     ]);
   }
 
@@ -6718,6 +6879,7 @@ function cronologiaNotaHtml(nota) {
   const cerrado = !!(nota.orden_notificada_at || (exp && (exp.numero_oficio || exp.numero_ht)));
 
   const nd = "nd";
+  const plazoApelacion = estadoApelacion(nota);
   return render([
     { titulo: "Hecho registrado", fecha: nota.created_at, estado: "completo" },
     ...continuan,
@@ -6727,6 +6889,7 @@ function cronologiaNotaHtml(nota) {
     { titulo: "Evaluación del descargo", fecha: null, estado: !listoDescargo ? nd : (hayEvaluacion ? "completo" : "pendiente") },
     { titulo: "Orden de Sanción", fecha: desactualizada ? null : nota.orden_sancion_generada_at, estado: nota.orden_sancion_generada_at && !desactualizada ? "completo" : (listoDescargo ? "pendiente" : nd) },
     { titulo: "Cierre (notificación / expediente)", fecha: nota.orden_notificada_at, estado: cerrado ? "completo" : (nota.orden_sancion_generada_at ? "pendiente" : nd) },
+    { titulo: "Plazo para apelar (3 días hábiles)", fecha: plazoApelacion?.limite || null, estado: !plazoApelacion ? nd : (plazoApelacion.estado === "vigente" ? "pendiente" : "completo") },
   ]);
 }
 

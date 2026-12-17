@@ -76,7 +76,7 @@ test("en la PC se pide JSON a qwen, en la tarjeta gráfica y con la respuesta ac
     messages: [{ role: "user", content: "x".repeat(30000) }] });
   assert.deepEqual(pedidos[1].cuerpo.format, esquema, "un esquema propio no se reemplaza");
   assert.equal(pedidos[1].cuerpo.options.num_ctx, 16384, "un texto largo usa más contexto");
-  assert.equal(pedidos[1].cuerpo.options.num_gpu, undefined, "con más contexto Ollama decide dónde cargarlo");
+  assert.equal(pedidos[1].cuerpo.options.num_gpu, 99, "con más contexto también cabe entero en la tarjeta");
 
   await assert.rejects(ia.inferir({ system: "s", max_tokens: 100, messages: [{ role: "user", content: "x".repeat(60000) }] }),
     /demasiado largo/, "lo que no cabe se rechaza al instante para que responda Claude");
@@ -86,6 +86,28 @@ test("en la PC se pide JSON a qwen, en la tarjeta gráfica y con la respuesta ac
   await ia.conLimiteLocal(corte.signal, () => ia.inferir({ system: "s", max_tokens: 10, messages: [{ role: "user", content: "y" }] }));
   corte.abort();
   assert.equal(pedidos[2].signal.aborted, true, "la pasarela puede cortar a Ollama cuando Supabase ya no espera");
+});
+
+test("en la PC, si el contexto grande no cabe en la tarjeta, se reintenta repartiendo con el procesador", async () => {
+  const pedidos = [];
+  globalThis.Deno = { env: { get: (k) => ({ IA_LOCAL: "1" })[k] } };
+  globalThis.fetch = async (url, init) => {
+    const cuerpo = JSON.parse(init.body);
+    pedidos.push({ ...cuerpo.options });
+    if (cuerpo.options.num_gpu === 99) return new Response("cudaMalloc failed: out of memory", { status: 500 });
+    return Response.json({ message: { content: '{"ok":true}' }, done_reason: "stop" });
+  };
+  const ia = await cargar("../supabase/functions/_shared/ollama.ts");
+  const r = await ia.inferir({ system: "s", max_tokens: 100, messages: [{ role: "user", content: "x".repeat(30000) }] });
+  assert.deepEqual(await r.json(), { content: [{ type: "text", text: '{"ok":true}' }], stop_reason: "end_turn" });
+  assert.equal(pedidos.length, 2);
+  assert.equal(pedidos[0].num_gpu, 99);
+  assert.equal(pedidos[1].num_gpu, undefined, "el reintento deja que Ollama decida");
+  assert.equal(pedidos[1].num_ctx, 16384);
+
+  pedidos.length = 0;
+  await assert.rejects(ia.inferir({ system: "s", max_tokens: 10, messages: [{ role: "user", content: "corto" }] }), /no pudo procesar/);
+  assert.equal(pedidos.length, 1, "con el contexto normal no se reintenta: ya cabía");
 });
 
 test("en Supabase se usa Claude con la misma forma de respuesta que Ollama", async () => {

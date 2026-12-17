@@ -49,9 +49,11 @@ Si no hubo descargo o venció el plazo, usa textualmente: "El investigado no pre
 - "medio": no desvirtúa el hecho ni presenta atenuantes suficientes, se limita a reconocerlo, o invoca una circunstancia regulada sin acreditar todos sus requisitos.
 - "máximo": sin justificación válida, contradice lo actuado, confirma agravantes (reincidencia, mala fe, afectación a terceros), o registra antecedentes disciplinarios previos.
 
+"tercio_razon": la razón de tu sugerencia, para que el funcionario la evalúe antes de decidir. Entre dos y cuatro oraciones, en lenguaje claro: qué del descargo (lo que acredita o no acredita, atenuantes o agravantes) y qué de los antecedentes que se te dieron te llevan a ese tercio y no a otro, recorriendo los criterios de graduación del artículo 31 de la Ley N° 30714 que apliquen al caso. Si la lista de antecedentes que se te dio está vacía, di "no se le proporcionaron antecedentes", nunca afirmes que no los tiene. No escribas nombres de personas. Este texto NO entra en la Orden: es solo una explicación para el funcionario.
+
 NO redactes todavía el análisis ni menciones qué sanción corresponde dentro de "descargo_texto". Eso viene después, cuando el funcionario haya decidido.
 
-Responde ÚNICAMENTE con un objeto JSON válido, con exactamente estas claves: {"descargo_texto": "...", "tercio_value": "..."}
+Responde ÚNICAMENTE con un objeto JSON válido, con exactamente estas claves: {"descargo_texto": "...", "tercio_value": "...", "tercio_razon": "..."}
 `;
 
 const FASE_ANALISIS = `
@@ -80,17 +82,17 @@ Responde ÚNICAMENTE con un objeto JSON válido, con exactamente esta clave: {"a
 // algun cliente viejo sigue pidiendolo asi.
 const FASE_COMPLETA = `
 === ESTA VEZ, TODO JUNTO ===
-No hay sanción decidida todavía: devuelves las tres claves a la vez, y el análisis funda la sanción que tú sugieres en "tercio_value", nombrándola igual en los dos sitios.
+No hay sanción decidida todavía: devuelves todas las claves a la vez, y el análisis funda la sanción que tú sugieres en "tercio_value", nombrándola igual en los dos sitios.
 
-Responde ÚNICAMENTE con un objeto JSON válido, con exactamente estas claves: {"descargo_texto": "...", "tercio_value": "...", "analisis_texto": "..."}
+Responde ÚNICAMENTE con un objeto JSON válido, con exactamente estas claves: {"descargo_texto": "...", "tercio_value": "...", "tercio_razon": "...", "analisis_texto": "..."}
 `;
 
 // El oficial decide la sanción y recién entonces se redacta el análisis que la
 // motiva: así la motivación y la parte resolutiva no pueden decir cosas distintas.
 const CLAVES: Record<string, string[]> = {
-  resumen: ["descargo_texto", "tercio_value"],
+  resumen: ["descargo_texto", "tercio_value", "tercio_razon"],
   analisis: ["analisis_texto"],
-  completo: ["descargo_texto", "tercio_value", "analisis_texto"],
+  completo: ["descargo_texto", "tercio_value", "tercio_razon", "analisis_texto"],
 };
 
 function promptDe(fase: string): string {
