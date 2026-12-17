@@ -19,3 +19,8 @@ verify_jwt = false
 
 [functions.vigia-bot]
 verify_jwt = false
+
+# Lo llama la Mini App de Telegram (sin sesión de Supabase): la función
+# comprueba la firma de Telegram (initData) con el token del bot.
+[functions.ficha-telegram]
+verify_jwt = false
