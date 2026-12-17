@@ -1,6 +1,6 @@
 import "jsr:@supabase/functions-js@2.117.2/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2.117.2";
-import { avisoAdminPorRecibir, avisoDeNota, fechaLima, leerPaginas, tokenNoRegistrado } from "./logica.mjs";
+import { avisoAdminPorRecibir, avisoDeNota, fechaLima, fijarDiasNoLaborables, leerPaginas, tokenNoRegistrado } from "./logica.mjs";
 
 // Datos mínimos: usuario, tipo y un identificador opaco para evitar duplicados.
 // No envía nombres, CIP, documentos ni el texto de la sanción.
@@ -94,6 +94,10 @@ Deno.serve(async(req:Request)=>{
       return json({prueba:respuesta.ok?"aceptada por FCM":"rechazada",estado:respuesta.status,
         entregaEnTelefonoVerificada:false},respuesta.ok?200:502);
     }
+    try {
+      const { data, error } = await admin.from("dias_no_laborables").select("fecha");
+      if (!error && data) fijarDiasNoLaborables(data.map((d:{fecha:string})=>d.fecha));
+    } catch { /* sin la tabla: fines de semana y feriados nacionales */ }
     const hoy = fechaLima(new Date().toISOString());
     const notas:Fila[] = await leerPaginas((a:number,b:number)=>admin.from("notas_informativas")
       .select("id,oficial_constato_cip,created_at,fecha_reincorporacion,imputacion_generada_at,fecha_descargo,orden_sancion_generada_at,orden_notificada_at,archivo_leve_generada_at,archivo_orden_notificacion_path")

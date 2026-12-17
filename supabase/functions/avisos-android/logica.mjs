@@ -10,12 +10,10 @@ export function fechaLima(valor) {
   return `${parte('year')}-${parte('month')}-${parte('day')}`;
 }
 
-export function siguienteDiaHabil(fecha) {
-  const d = new Date(`${fecha}T12:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + 1);
-  while ([0, 6].includes(d.getUTCDay())) d.setUTCDate(d.getUTCDate() + 1);
-  return d.toISOString().slice(0, 10);
-}
+// Mismo calendario que la página (lib/fechas.js): fines de semana, feriados
+// nacionales y días no laborables cargados con fijarDiasNoLaborables().
+export { fijarDiasNoLaborables, siguienteDiaHabil } from "../_shared/fechas.mjs";
+import { siguienteDiaHabil } from "../_shared/fechas.mjs";
 
 export function avisoDeNota(nota, hoy, recepcion) {
   if (!nota.oficial_constato_cip || nota.archivo_leve_generada_at) return null;
@@ -30,7 +28,7 @@ export function avisoDeNota(nota, hoy, recepcion) {
   const imputada = fechaLima(nota.imputacion_generada_at);
   if (imputada && imputada <= hoy && !nota.fecha_descargo && !nota.orden_sancion_generada_at) {
     const limite = siguienteDiaHabil(imputada);
-    // No declara vencimiento legal: no incluye feriados ni circunstancias particulares.
+    // Aviso, no declaración de vencimiento legal: las circunstancias particulares las evalúa el oficial.
     if (hoy >= limite || siguienteDiaHabil(hoy) === limite)
       return {tipo:'plazo_descargo', clave:limite};
   }

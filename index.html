@@ -406,6 +406,10 @@
         <button id="btnExportarAgenda" class="btn-secondary">Exportar calendario</button>
       </div>
     </div>
+    <details id="calendarioDias" class="reception-documents">
+      <summary class="btn-secondary">Feriados y días no laborables</summary>
+      <div class="reception-documents-body" id="calendarioDiasCuerpo"></div>
+    </details>
     <div id="agendaEmpty" class="empty-state hidden">
       <strong>Todo está al día</strong>
       <span class="muted">No hay acciones pendientes por mostrar.</span>
@@ -443,6 +447,7 @@
       </div>
     </div>
     <p id="estadoRespaldoDrive" class="muted small">Google Drive aún no está conectado. Los expedientes ya están protegidos en Supabase.</p>
+    <p id="estadoRespaldoBase" class="muted small hidden"></p>
     <section id="registroRecepcionPanel" class="detail-card hidden">
       <div class="detail-card-header"><div><span class="eyebrow">Registro administrativo</span><h3>Recibir expediente completo firmado</h3></div><button id="btnCancelarRegistroRecepcion" type="button" class="btn-ghost">Cerrar</button></div>
       <p class="muted small">El PDF final debe contener los documentos firmados: Imputación y su constancia de notificación, Descargo o Acta de No Descargo, Orden de Sanción y su cargo firmado. Los registros digitales se enlazan solos.</p>
@@ -634,7 +639,10 @@
             <h3>Resumen mensual</h3>
             <span class="muted small">Faltas del mes, por código de infracción y personal reiterativo</span>
           </div>
-          <select id="resumenMesSelect"></select>
+          <div class="view-actions">
+            <select id="resumenMesSelect"></select>
+            <button type="button" id="btnReporteMensual" class="btn-secondary">Reporte del mes (Excel)</button>
+          </div>
         </div>
         <p class="muted small resumen-pista">Toque un recuadro para ver qué efectivos faltaron, en qué días y cuánto tiempo.</p>
         <div class="panel-stats" id="resumenMensualStats"></div>
@@ -686,6 +694,33 @@
           <div class="panel-chart-wrap"><canvas id="chartTendencia"></canvas></div>
         </div>
       </div>
+
+      <section class="detail-card">
+        <h3>Plazos por vencer <span class="muted small">(hoy y próximos 3 días hábiles)</span></h3>
+        <div id="panelPlazos"></div>
+      </section>
+      <section class="detail-card">
+        <h3>Tiempo promedio del trámite</h3>
+        <div class="panel-stats" id="panelTiempos"></div>
+      </section>
+      <section class="detail-card">
+        <h3>Casos por instructor</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Instructor (oficial que constató)</th><th>Total</th><th>Abiertos</th><th>Concluidos</th></tr></thead>
+            <tbody id="panelInstructores"></tbody>
+          </table>
+        </div>
+      </section>
+      <section class="detail-card admin-only hidden" id="escaneosBuscadorCard">
+        <h3>Escaneos en el buscador</h3>
+        <p class="muted small">El buscador (Ctrl + K) también encuentra palabras dentro de los escaneos ya leídos. Al abrir un caso se guarda solo el texto que el PDF ya trae; aquí puede leer con IA los escaneos antiguos que aún no tienen texto (usa el cupo diario de IA).</p>
+        <p class="small" id="escaneosBuscadorEstado"></p>
+        <div class="view-actions">
+          <button type="button" id="btnLeerEscaneos" class="btn-secondary">Leer escaneos pendientes con IA</button>
+          <button type="button" id="btnPararEscaneos" class="btn-secondary hidden">Detener</button>
+        </div>
+      </section>
     </div>
   </section>
 

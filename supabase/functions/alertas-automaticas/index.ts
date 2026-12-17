@@ -1,6 +1,9 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import webpush from "npm:web-push@3.6.7";
+// Mismo calendario que la página (lib/fechas.js): fines de semana, feriados nacionales
+// y días no laborables. Antes aquí solo se saltaban sábados y domingos.
+import { fijarDiasNoLaborables, siguienteDiaHabil } from "../_shared/fechas.mjs";
 
 const URL = Deno.env.get("SUPABASE_URL") || "";
 const SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
@@ -23,12 +26,16 @@ const hoyLima = () => {
   return `${v("year")}-${v("month")}-${v("day")}`;
 };
 
-const siguienteDiaHabil = (fecha: string) => {
-  const d = new Date(`${fecha}T12:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + 1);
-  while ([0, 6].includes(d.getUTCDay())) d.setUTCDate(d.getUTCDate() + 1);
-  return d.toISOString().slice(0, 10);
-};
+
+// Días no laborables decretados (tabla dias_no_laborables, los carga el
+// administrador en la página). Si la tabla no existe o falla, se cuenta solo con
+// fines de semana y feriados nacionales.
+async function cargarDiasNoLaborables(admin: any) {
+  try {
+    const { data, error } = await admin.from("dias_no_laborables").select("fecha");
+    if (!error && data) fijarDiasNoLaborables(data.map((d: { fecha: string }) => d.fecha));
+  } catch { /* se sigue sin ellos */ }
+}
 
 type Nota = Record<string, string | null>;
 const alertaDeNota = (nota: Nota, hoy: string) => {
@@ -60,6 +67,7 @@ Deno.serve(async (req: Request) => {
 
   try {
     const admin = createClient(URL, SERVICE);
+    await cargarDiasNoLaborables(admin);
     const hoy = hoyLima();
     const { data: notas, error: notasError } = await admin
       .from("notas_informativas")

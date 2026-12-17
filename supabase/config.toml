@@ -11,3 +11,11 @@ verify_jwt = false
 # x-avisos-cron-secret antes de acceder a datos o enviar mensajes (rechaza si falta).
 [functions.avisos-android]
 verify_jwt = false
+
+# Cron no tiene sesión: respaldo-diario valida el secreto x-respaldo-cron-secret
+# contra Vault (o una sesión de administrador) antes de leer nada.
+[functions.respaldo-diario]
+verify_jwt = false
+
+[functions.vigia-bot]
+verify_jwt = false

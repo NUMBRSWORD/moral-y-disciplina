@@ -26,7 +26,10 @@ import { clasificarNotaEntrante, entradasSeguimiento, codigoSugeridoPorSeguimien
 import { completarCandidatos, buscarReincorporada, mismoEfectivo, elegirNotaPendiente, oficialQuePasoLista, sinElOficial, reincorporadosDeLaNota, mismoNumeroNota, errorReincorporacion } from "./lib/nombresNota.js";
 import { PERIODO_ACUMULADO, agruparPersonas, buscarPersonas, formatearDuracionHoras, resumenDelMes, resumenPersona } from "./lib/personas.js";
 import { restaurarNombres, seudonimizarInvestigados } from "./lib/privacidad.js";
-import { fechaLima, hoyLima, horaLima } from "./lib/fechas.js";
+import { fechaLima, hoyLima, horaLima, fijarDiasNoLaborables, listaFeriados } from "./lib/fechas.js";
+import { plazosPorVencer, porInstructor, reporteMensual, tiemposPromedio } from "./lib/estadisticas.js";
+import { revisarCaso } from "./lib/coherencia.js";
+import { archivosDelCaso, pendientesDeLeer, textoParaGuardar, textoUtil, textoBuscableDelCaso, NOMBRE_TIPO } from "./lib/escaneos.js";
 import { DIAS_MINIMOS, INDETERMINADO, INICIO_INFORME, REMUNERACION, cumpleMinimo, descuentoDeNotas, formatearSoles, textoDescuento, textoDias } from "./lib/descuento.js";
 import { esClaveInicial, validarClaveNueva } from "./lib/acceso.js";
 import { esCuentaCip, cipDeCuenta, vistaDeAcceso, validarSolicitud, organizarCuentas } from "./lib/cuentas.js";
@@ -512,7 +515,7 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
     if (target === "efectivos") { showView("view-efectivos"); loadEfectivos(); }
     if (target === "roles") { showView("view-roles"); loadRolesServicio(); }
     if (target === "directivas") { showView("view-directivas"); loadDirectivasView(); }
-    if (target === "agenda") { showView("view-agenda"); actualizarVistaCompartida(); }
+    if (target === "agenda") { showView("view-agenda"); actualizarVistaCompartida(); renderCalendarioDias(); }
     if (target === "documentos") { showView("view-documentos"); loadDocumentosGenerados(); }
     if (target === "recepcion") { showView("view-recepcion"); loadNotas().then(loadExpedientesRemitidos); }
     if (target === "panel") { showView("view-panel"); actualizarVistaCompartida(); }
@@ -624,9 +627,9 @@ function renderPaleta(raw) {
 
   const expedientes = (state.notas || []).filter((n) => {
     if (!qTokens.length) return false;
-    const textoTokens = tokens(`${n.apellidos || ""} ${n.nombres || ""} ${n.grado || ""} ${n.codigo_infraccion || ""} ${n.numero_nota_falta || ""}`);
-    return coincidePorTokens(qTokens, textoTokens);
+    return coincidePorTokens(qTokens, tokens(textoBuscableDelCaso(n)));
   });
+  buscarEnEscaneos(q, new Set(expedientes.map((n) => n.id)));
 
   const cont = document.createDocumentFragment();
 
@@ -672,10 +675,152 @@ function renderPaleta(raw) {
   }
 
   if (!efectivos.length && !expedientes.length) {
-    paleta.resultados.innerHTML = `<p class="palette-empty">Sin coincidencias para «${escapeHtml(q)}».</p>`;
+    paleta.resultados.innerHTML = `<p class="palette-empty" data-sin-coincidencias>Sin coincidencias para «${escapeHtml(q)}».</p>`;
     return;
   }
   paleta.resultados.appendChild(cont);
+}
+
+// Búsqueda en el texto de los escaneos ya leídos (tabla textos_escaneos). Va
+// aparte y con pausa para no consultar en cada tecla; si la tabla aún no
+// existe o falla, simplemente no muestra nada.
+let busquedaEscaneosTimer = null;
+let busquedaEscaneosSeq = 0;
+function buscarEnEscaneos(q, yaListados) {
+  clearTimeout(busquedaEscaneosTimer);
+  const seq = ++busquedaEscaneosSeq;
+  if (q.replace(/\s+/g, "").length < 3) return;
+  busquedaEscaneosTimer = setTimeout(async () => {
+    let filas = [];
+    try {
+      const { data, error } = await supabase.rpc("buscar_texto_escaneos", { p_q: q });
+      if (error) return;
+      filas = data || [];
+    } catch { return; }
+    if (seq !== busquedaEscaneosSeq || paleta.overlay.classList.contains("hidden")) return;
+    const porNota = new Map();
+    for (const f of filas) {
+      if (yaListados.has(f.nota_id) || porNota.has(f.nota_id)) continue;
+      const n = (state.notas || []).find((x) => x.id === f.nota_id);
+      if (n) porNota.set(f.nota_id, { n, f });
+    }
+    if (!porNota.size) return;
+    paleta.resultados.querySelector("[data-sin-coincidencias]")?.remove();
+    const h = document.createElement("div");
+    h.className = "palette-group-title";
+    h.textContent = `En escaneos (${porNota.size})`;
+    paleta.resultados.appendChild(h);
+    for (const { n, f } of [...porNota.values()].slice(0, 20)) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "palette-item";
+      b.innerHTML = `<span class="pi-nombre">${escapeHtml(nombreInvestigadoVisible(n, true))}</span>` +
+        `<span class="pi-meta">${escapeHtml(NOMBRE_TIPO[f.tipo] || "Escaneo")}: «${escapeHtml(f.fragmento || "")}»</span>`;
+      b.addEventListener("click", () => { cerrarPaleta(); openNotaDetail(n.id); });
+      paleta.resultados.appendChild(b);
+      paleta.items.push(b);
+    }
+  }, 350);
+}
+
+// Guarda el texto leído de un escaneo para que el buscador lo encuentre.
+// Nunca interrumpe el trabajo: si falla, se intenta en otra ocasión.
+async function guardarTextoEscaneo(notaId, path, tipo, partes) {
+  const texto = textoParaGuardar(partes);
+  if (!notaId || !path || !textoUtil(texto)) return false;
+  try {
+    const { error } = await supabase.from("textos_escaneos").upsert({
+      nota_id: notaId, path, tipo, texto, leido_at: new Date().toISOString(), leido_por: state.session?.user?.id || null,
+    }, { onConflict: "nota_id,path" });
+    return !error;
+  } catch { return false; }
+}
+
+async function pathsYaLeidos(notaIds) {
+  const leidos = new Set();
+  try {
+    for (let i = 0; i < notaIds.length; i += 200) {
+      const { data, error } = await supabase.from("textos_escaneos").select("path").in("nota_id", notaIds.slice(i, i + 200));
+      if (error) return null;
+      for (const r of data || []) leidos.add(r.path);
+    }
+  } catch { return null; }
+  return leidos;
+}
+
+// Lee un archivo del caso. conIa=false: solo el texto digital del PDF (gratis);
+// conIa=true: también OCR con IA en las páginas escaneadas.
+async function leerTextoArchivoCaso(path, conIa) {
+  const { data: blob, error } = await supabase.storage.from("notas").download(path);
+  if (error || !blob) return "";
+  const nombre = path.split("/").pop() || "archivo";
+  const tipo = blob.type || (/\.pdf$/i.test(nombre) ? "application/pdf" : "");
+  const file = new File([blob], nombre, { type: tipo });
+  if (tipo === "application/pdf" || /\.pdf$/i.test(nombre)) {
+    if (conIa) return (await extraerTextoPorPagina(file)).join("\n\n");
+    const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+    const textos = [];
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const contenido = await (await pdf.getPage(i)).getTextContent();
+      textos.push(contenido.items.map((it) => it.str).join(" "));
+    }
+    return textos.join("\n\n");
+  }
+  if (conIa && /^image\//.test(tipo)) return (await extractImagenTextoConOcr(file)) || "";
+  return "";
+}
+
+// Revisión antes de firmar: lee lo que falte (texto digital; con IA solo si se
+// pide) y compara los datos del caso con cada documento.
+async function revisarAntesDeFirmar(nota, conIa) {
+  const salida = $("revisionFirmaResultado");
+  const btnIa = $("btnRevisarConIA");
+  if (!salida) return;
+  const botones = [$("btnRevisarCoherencia"), btnIa].filter(Boolean);
+  botones.forEach((b) => { b.disabled = true; });
+  try {
+    salida.innerHTML = `<p class="muted small">Leyendo los documentos…</p>`;
+    const leidos = await pathsYaLeidos([nota.id]);
+    if (!leidos) { salida.innerHTML = `<p class="muted small">Falta crear en la base de datos la tabla del buscador (textos de escaneos).</p>`; return; }
+    for (const a of pendientesDeLeer(nota, leidos)) {
+      salida.innerHTML = `<p class="muted small">Leyendo ${escapeHtml(NOMBRE_TIPO[a.tipo])}${conIa ? " con IA" : ""}…</p>`;
+      try { await guardarTextoEscaneo(nota.id, a.path, a.tipo, await leerTextoArchivoCaso(a.path, conIa)); } catch (err) { console.error(err); }
+    }
+    const { data, error } = await supabase.from("textos_escaneos").select("path, tipo, texto").eq("nota_id", nota.id);
+    if (error) throw error;
+    const actuales = new Set(archivosDelCaso(nota).map((a) => a.path));
+    const docs = (data || []).filter((d) => actuales.has(d.path));
+    const sinTexto = archivosDelCaso(nota).filter((a) => !docs.some((d) => d.path === a.path));
+    const res = revisarCaso(nota, docs);
+    const icono = { ok: "✓", distinto: "✗", no_aparece: "?" };
+    const bloques = res.porDocumento.map((d) => `
+      <div class="detail-field"><div class="label">${escapeHtml(NOMBRE_TIPO[d.tipo] || "Documento")}</div>
+      <div class="value">${d.revisiones.length ? d.revisiones.map((r) => `<div class="${r.estado === "ok" ? "muted" : "text-danger"} small"><b>${icono[r.estado]} ${escapeHtml(r.campo)}:</b> ${escapeHtml(r.detalle)}</div>`).join("") : '<span class="muted small">Sin datos para comparar.</span>'}</div></div>`).join("");
+    const resumen = !res.porDocumento.length ? "Todavía no hay texto leído de ningún documento."
+      : res.distintos ? `Atención: ${res.distintos} dato(s) no coinciden. Revise antes de firmar.`
+      : res.problemas ? `No hay datos contradictorios, pero ${res.problemas} dato(s) no se encontraron en el texto (puede ser una lectura incompleta).`
+      : "Todo coincide en los documentos leídos.";
+    salida.innerHTML = `<p class="small"><b>${escapeHtml(resumen)}</b></p><div class="detail-grid">${bloques}</div>` +
+      (sinTexto.length ? `<p class="muted small">Sin texto legible: ${sinTexto.map((a) => escapeHtml(NOMBRE_TIPO[a.tipo])).join(", ")}${conIa ? "." : " (son escaneos; puede leerlos con IA)."}</p>` : "");
+    btnIa?.classList.toggle("hidden", !sinTexto.length || conIa);
+  } catch (err) {
+    console.error(err);
+    salida.innerHTML = `<p class="text-danger small">No se pudo revisar: ${escapeHtml(err.message || String(err))}</p>`;
+  } finally {
+    botones.forEach((b) => { b.disabled = false; });
+  }
+}
+
+// Al abrir un caso: indexa en segundo plano el texto digital de sus PDF (sin IA).
+const indexadosEnSesion = new Set();
+async function indexarCasoEnSegundoPlano(nota) {
+  if (!nota?.id || indexadosEnSesion.has(nota.id)) return;
+  indexadosEnSesion.add(nota.id);
+  const leidos = await pathsYaLeidos([nota.id]);
+  if (!leidos) return;
+  for (const a of pendientesDeLeer(nota, leidos)) {
+    try { await guardarTextoEscaneo(nota.id, a.path, a.tipo, await leerTextoArchivoCaso(a.path, false)); } catch {}
+  }
 }
 
 function copiarAlPortapapeles(texto, btnEl) {
@@ -1288,6 +1433,62 @@ async function cargarImputacionesGeneradas() {
   for (const d of data || []) if (d.nota_id && !mapa.has(d.nota_id)) mapa.set(d.nota_id, d.generado_at);
   imputacionesGeneradas = mapa;
 }
+// Días no laborables decretados (tabla dias_no_laborables). Entran en todos los
+// cómputos de días hábiles (plazo de descargo, apelación). Si la tabla no existe
+// todavía, se cuenta con fines de semana y feriados nacionales.
+async function cargarDiasNoLaborables() {
+  try {
+    const { data, error } = await supabase.from("dias_no_laborables").select("fecha,motivo").order("fecha");
+    if (error) { state.diasNoLaborables = null; return; }
+    state.diasNoLaborables = data || [];
+    fijarDiasNoLaborables(state.diasNoLaborables.map((d) => d.fecha));
+  } catch (err) { console.error(err); }
+}
+
+function renderCalendarioDias() {
+  const cuerpo = $("calendarioDiasCuerpo");
+  if (!cuerpo) return;
+  const anio = Number(hoyLima().slice(0, 4));
+  const hoy = hoyLima();
+  const fila = (d, extra = "") => `<li${d.fecha < hoy ? ' class="muted"' : ""}>${formatDate(d.fecha)} — ${escapeHtml(d.motivo)}${extra}</li>`;
+  const feriados = [anio, anio + 1].map((a) => `<p class="label">Feriados nacionales ${a} (se calculan solos)</p>
+    <ul class="small">${listaFeriados(a).map((d) => fila(d)).join("")}</ul>`).join("");
+  const extras = state.diasNoLaborables;
+  const decretados = extras === null
+    ? `<p class="muted small">Falta aplicar en la base de datos el cambio de «días no laborables».</p>`
+    : `<p class="label">Días no laborables decretados y feriados regionales</p>
+      ${extras?.length ? `<ul class="small">${extras.map((d) => fila(d, ` <button type="button" class="btn-ghost" data-quitar-dia="${d.fecha}">Quitar</button>`)).join("")}</ul>`
+        : '<p class="muted small">Ninguno cargado.</p>'}
+      <form id="formDiaNoLaborable" class="grid-2">
+        <label>Fecha<input type="date" id="dnlFecha" required /></label>
+        <label>Motivo (ej. «Día no laborable, D.S. N.° …»)<input type="text" id="dnlMotivo" required minlength="3" maxlength="200" /></label>
+        <p id="dnlError" class="error hidden" role="alert"></p>
+        <button type="submit" class="btn-primary">Agregar día no laborable</button>
+      </form>`;
+  cuerpo.innerHTML = `<p class="muted small">Todos los plazos en días hábiles (descargo, apelación) saltan sábados, domingos, los feriados nacionales y los días que cargue aquí. Agregue cada día no laborable cuando se publique el decreto.</p>${decretados}${feriados}`;
+  $("formDiaNoLaborable")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = $("dnlError");
+    errEl.classList.add("hidden");
+    const fecha = $("dnlFecha").value, motivo = $("dnlMotivo").value.trim();
+    if (!fecha || motivo.length < 3) return;
+    const { error } = await supabase.from("dias_no_laborables").insert({ fecha, motivo });
+    if (error) { errEl.textContent = /duplicate/i.test(error.message) ? "Esa fecha ya está cargada." : "Error: " + error.message; errEl.classList.remove("hidden"); return; }
+    toast("Día no laborable agregado. Los plazos ya lo descuentan.");
+    await cargarDiasNoLaborables();
+    renderCalendarioDias();
+    renderAgendaNotas();
+  });
+  cuerpo.querySelectorAll("[data-quitar-dia]").forEach((b) => b.addEventListener("click", async () => {
+    if (!confirm(`¿Quitar el ${formatDate(b.dataset.quitarDia)} de los días no laborables? Los plazos se volverán a contar con ese día.`)) return;
+    const { error } = await supabase.from("dias_no_laborables").delete().eq("fecha", b.dataset.quitarDia);
+    if (error) { toast("No se pudo quitar: " + error.message); return; }
+    await cargarDiasNoLaborables();
+    renderCalendarioDias();
+    renderAgendaNotas();
+  }));
+}
+
 const cargarNotasCompletas = cargaCompartida(async () => {
   const usuario = state.session?.user?.id;
   let data;
@@ -1296,7 +1497,7 @@ const cargarNotasCompletas = cargaCompartida(async () => {
       .select("*, expedientes(*)").order("fecha_falta", { ascending: false }).order("id"));
     if (!usuario || usuario !== state.session?.user?.id) return false;
     if (!await cargarRemisiones()) return false;
-    await cargarImputacionesGeneradas();
+    await Promise.all([cargarImputacionesGeneradas(), cargarDiasNoLaborables()]);
   } catch (error) {
     toast("No se pudieron actualizar los expedientes. Compruebe su conexión y vuelva a intentar.");
     return false;
@@ -1754,6 +1955,39 @@ async function cargarEstadoRespaldoDrive() {
     console.warn("No se pudo consultar Drive:", error);
     estado.textContent = "El estado de Drive estará disponible cuando termine la configuración administrativa.";
   }
+  void pintarRespaldoBase();
+}
+
+// Respaldo diario de la base (función respaldo-diario, 03:00 de Lima) en el
+// mismo Drive. Aquí se ve el último intento y se puede lanzar uno a mano.
+async function pintarRespaldoBase() {
+  const caja = $("estadoRespaldoBase");
+  if (!caja || state.role !== "admin") return;
+  const { data, error } = await supabase.from("respaldos_base").select("inicio,ok,bytes,error,origen").order("inicio", { ascending: false }).limit(1);
+  if (error) { caja.classList.add("hidden"); return; }
+  const ultimo = data?.[0];
+  const cuando = ultimo ? `${formatDate(fechaLima(ultimo.inicio))} ${horaLima(ultimo.inicio)}` : "";
+  const texto = !ultimo ? "Respaldo diario de la base: todavía no se ha hecho ninguno."
+    : ultimo.ok ? `✓ Último respaldo de la base en Drive: ${cuando} (${Math.max(1, Math.round((ultimo.bytes || 0) / 1024))} KB). Se hace solo cada día a las 03:00.`
+    : ultimo.ok === false ? `⚠ Falló el último respaldo de la base (${cuando}): ${ultimo.error || "sin detalle"}`
+    : `Respaldo de la base en curso (${cuando})…`;
+  caja.innerHTML = `${escapeHtml(texto)} <button type="button" class="btn-ghost" id="btnRespaldarAhora">Respaldar ahora</button>`;
+  caja.classList.remove("hidden");
+  $("btnRespaldarAhora").addEventListener("click", async (e) => {
+    const boton = e.currentTarget;
+    ocuparBoton(boton, true, "Respaldando...");
+    try {
+      const { data: r, error: err } = await supabase.functions.invoke("respaldo-diario", { body: { origen: "manual" } });
+      if (err) throw new Error(await mensajeErrorFuncion(err));
+      if (r?.error) throw new Error(r.error);
+      toast("Respaldo de la base guardado en Drive.");
+    } catch (err) {
+      toast("No se pudo respaldar: " + (err.message || err));
+    } finally {
+      ocuparBoton(boton, false);
+      void pintarRespaldoBase();
+    }
+  });
 }
 
 async function conectarGoogleDrive() {
@@ -2325,6 +2559,7 @@ async function openNotaDetail(id, { autoIA = true } = {}) {
   await renderNotaDetail(nota);
   showView("view-nota-detail");
   if (autoIA) lanzarIADescargoAlAbrir(nota);
+  indexarCasoEnSegundoPlano(nota).catch(() => {});
 }
 
 // Un descargo que llegó sin pasar por el formulario de la página (subido por
@@ -2758,6 +2993,18 @@ async function renderNotaDetail(nota) {
     </div>
     ` : ""}
 
+    ${archivosDelCaso(nota).length ? `
+    <div class="detail-card" id="revisionFirmaCard">
+      <h3>Revisión antes de firmar</h3>
+      <p class="muted small">Compara el nombre, CIP, DNI, código y fecha del hecho del caso con lo que dicen los documentos escaneados (nota, reincorporación, descargo, expediente firmado). Solo marca diferencias: la decisión es suya.</p>
+      <div id="revisionFirmaResultado"></div>
+      <div class="view-actions">
+        <button type="button" id="btnRevisarCoherencia" class="btn-secondary">Revisar documentos</button>
+        <button type="button" id="btnRevisarConIA" class="btn-secondary hidden">Leer con IA los que faltan</button>
+      </div>
+    </div>
+    ` : ""}
+
     ${versionesDocs?.length ? `
     <div class="detail-card">
       <h3>Versiones generadas</h3>
@@ -2788,6 +3035,8 @@ async function renderNotaDetail(nota) {
     openNotaDetail(nota.id);
   });
   $("btnDescargarActaDetalle")?.addEventListener("click", (e) => handleDescargarActaNoDescargo(nota, e.currentTarget));
+  $("btnRevisarCoherencia")?.addEventListener("click", () => void revisarAntesDeFirmar(nota, false));
+  $("btnRevisarConIA")?.addEventListener("click", () => void revisarAntesDeFirmar(nota, true));
   $("btnAbrirRecepcionDesdeNota")?.addEventListener("click", () => { showView("view-recepcion"); loadNotas().then(loadExpedientesRemitidos); });
   $("btnRevisarImputacion")?.addEventListener("click", () => abrirRevision("imputacion", nota));
   $("btnRevisarActa")?.addEventListener("click", () => abrirRevision("acta", nota));
@@ -2911,6 +3160,7 @@ async function redactarConIA(nota) {
     const documento = desdeCampo
       ? { textos: [resumen.value], etiqueta: "Resumen del formulario", pdf: false }
       : await leerFuenteDescargo(nota, msg => { estado.textContent = msg; }, panel);
+    if (!desdeCampo) guardarTextoEscaneo(nota.id, nota.archivo_descargo_path, "descargo", documento.textos.map((t) => (typeof t === "string" ? t : t?.texto || "")));
     if (desdeCampo && esResumenDescargoInsuficiente(resumen.value)) {
       throw new Error("Escriba primero los argumentos que desea revisar en el campo del resumen.");
     }
@@ -7131,6 +7381,8 @@ async function renderPanel() {
     <div class="stat-tile"><div class="stat-value">${sancionados}</div><div class="stat-label">Con sanción generada</div></div>
   `;
 
+  pintarTableroExtra(notas);
+
   const estadoCounts = {};
   notas.forEach((n) => { const e = estadoDeNota(n); estadoCounts[e] = (estadoCounts[e] || 0) + 1; });
   const paletaEstado = ["#1f9d55", "#d99a2b", "#4a90d9", "#8a6fd6", "#e5484d", "#5b6b78"];
@@ -7200,6 +7452,88 @@ async function renderPanel() {
     },
   });
 }
+
+// Tablero: plazos por vencer, tiempos promedio y casos por instructor.
+function pintarTableroExtra(notas) {
+  const plazos = plazosPorVencer(notas);
+  $("panelPlazos").innerHTML = plazos.length
+    ? `<ul class="agenda-list">${plazos.map((p) => `<li><button type="button" class="btn-ghost" data-abrir-nota="${p.nota.id}">${escapeHtml(nombreInvestigadoVisible(p.nota))}</button> — ${escapeHtml(p.tipo)}: vence el <strong>${formatDate(p.vence)}</strong>${p.vence === hoyLima() ? " (hoy)" : ""} · ${escapeHtml(p.nota.oficial_constato || "")}</li>`).join("")}</ul>`
+    : '<p class="muted small">Ningún plazo vence en los próximos 3 días hábiles.</p>';
+  $("panelPlazos").querySelectorAll("[data-abrir-nota]").forEach((b) => b.addEventListener("click", () => openNotaDetail(b.dataset.abrirNota)));
+  $("panelTiempos").innerHTML = tiemposPromedio(notas).map((t) => `
+    <div class="stat-tile"><div class="stat-value">${t.dias === null ? "—" : `${String(t.dias).replace(".", ",")} d`}</div>
+    <div class="stat-label">${escapeHtml(t.etiqueta)} <span class="muted">(${t.casos} casos)</span></div></div>`).join("");
+  $("panelInstructores").innerHTML = porInstructor(notas).map((f) =>
+    `<tr><td>${escapeHtml(f.instructor)}</td><td>${f.total}</td><td>${f.abiertos}</td><td>${f.concluidos}</td></tr>`).join("");
+}
+
+// Reporte mensual para el superior, en Excel, armado con los datos de la página.
+async function descargarReporteMensual() {
+  const elegido = $("resumenMesSelect")?.value || "";
+  const mes = /^\d{4}-\d{2}$/.test(elegido) ? elegido : hoyLima().slice(0, 7);
+  const boton = $("btnReporteMensual");
+  ocuparBoton(boton, true, "Armando...");
+  try {
+    const XLSX = await import("https://esm.sh/xlsx@0.18.5");
+    const r = reporteMensual(state.notas, mes, estadoDeNota);
+    const titulo = `Reporte mensual de Moral y Disciplina — ${etiquetaMesPanel(mes)}`;
+    const generado = `Generado el ${formatDate(hoyLima())} a las ${horaLima()}`;
+    const libro = XLSX.utils.book_new();
+    const hoja = (nombre, filas) => XLSX.utils.book_append_sheet(libro, XLSX.utils.aoa_to_sheet(filas), nombre);
+    hoja("Resumen", [[titulo], [generado], [], ["Indicador", "Cantidad"], ...r.resumen, [],
+      ["Tiempo promedio (días de calendario)", "Días", "Casos"], ...r.tiempos.map((t) => [t.etiqueta, t.dias ?? "—", t.casos])]);
+    hoja("Por código", [["Código", "Faltas"], ...r.porCodigo]);
+    hoja("Por estado", [["Estado", "Casos"], ...r.porEstado]);
+    hoja("Por instructor", [["Instructor", "Total", "Abiertos", "Concluidos"], ...r.porInstructor.map((f) => [f.instructor, f.total, f.abiertos, f.concluidos])]);
+    hoja("Sanciones", [["Sanción impuesta en el mes", "Órdenes"], ...r.sanciones]);
+    hoja("Casos del mes", [["Fecha de la falta", "Grado", "Apellidos y nombres", "Código", "Instructor", "Estado"],
+      ...r.casos.map((n) => [formatDate(n.fecha_falta), n.grado || "", `${(n.apellidos || "").toUpperCase()} ${n.nombres || ""}`.trim(), (n.codigo_infraccion || "").toUpperCase(), n.oficial_constato || "", estadoDeNota(n)])]);
+    XLSX.writeFile(libro, `reporte_mensual_${mes}.xlsx`);
+    toast("Reporte mensual descargado.");
+  } catch (err) {
+    console.error(err);
+    toast("No se pudo armar el reporte: " + (err.message || err));
+  } finally {
+    ocuparBoton(boton, false);
+  }
+}
+$("btnReporteMensual")?.addEventListener("click", () => void descargarReporteMensual());
+
+// Lectura con IA de los escaneos antiguos, de uno en uno y con opción a detener.
+let lecturaEscaneos = null;
+async function leerEscaneosPendientes() {
+  const estado = $("escaneosBuscadorEstado");
+  const boton = $("btnLeerEscaneos");
+  const parar = $("btnPararEscaneos");
+  const notas = (state.notas || []).filter((n) => archivosDelCaso(n).length);
+  estado.textContent = "Buscando escaneos sin leer…";
+  const leidos = await pathsYaLeidos(notas.map((n) => n.id));
+  if (!leidos) { estado.textContent = "Todavía no está creada la tabla del buscador en la base de datos."; return; }
+  const cola = notas.flatMap((n) => pendientesDeLeer(n, leidos).map((a) => ({ n, ...a })));
+  if (!cola.length) { estado.textContent = "Todos los escaneos ya están en el buscador."; return; }
+  if (!confirm(`Hay ${cola.length} archivo(s) sin texto. Leerlos usa el cupo diario de IA. ¿Continuar?`)) { estado.textContent = ""; return; }
+  lecturaEscaneos = { detener: false };
+  boton.disabled = true; parar.classList.remove("hidden");
+  let ok = 0, vacios = 0;
+  try {
+    for (let i = 0; i < cola.length && !lecturaEscaneos.detener; i++) {
+      const a = cola[i];
+      estado.textContent = `Leyendo ${i + 1} de ${cola.length}: ${nombreInvestigadoVisible(a.n, true)} (${NOMBRE_TIPO[a.tipo]})…`;
+      try {
+        if (await guardarTextoEscaneo(a.n.id, a.path, a.tipo, await leerTextoArchivoCaso(a.path, true))) ok++; else vacios++;
+      } catch (err) {
+        console.error("No se pudo leer el escaneo", a.path, err);
+        vacios++;
+        if (/cupo|l[ií]mite|429/i.test(String(err?.message || err))) { estado.textContent = "Se acabó el cupo de IA de hoy. Continúe mañana."; return; }
+      }
+    }
+    estado.textContent = `${lecturaEscaneos.detener ? "Detenido. " : "Listo. "}${ok} escaneo(s) agregados al buscador${vacios ? `, ${vacios} sin texto legible` : ""}.`;
+  } finally {
+    boton.disabled = false; parar.classList.add("hidden"); lecturaEscaneos = null;
+  }
+}
+$("btnLeerEscaneos")?.addEventListener("click", () => void leerEscaneosPendientes());
+$("btnPararEscaneos")?.addEventListener("click", () => { if (lecturaEscaneos) lecturaEscaneos.detener = true; });
 
 // ---------- Historial de actividad ----------
 async function loadHistorial() {
@@ -7768,6 +8102,7 @@ async function piezasDelLegajoFirmado(nota) {
     const { data: blob, error } = await supabase.storage.from("notas").download(nota.archivo_orden_notificacion_path);
     if (error || !blob) return porDefecto;
     const texto = (await extraerTextoPorPagina(blob)).join("\n");
+    guardarTextoEscaneo(nota.id, nota.archivo_orden_notificacion_path, "expediente", texto);
     const leidas = piezasDelExpediente(texto);
     return leidas.orden_sancion || leidas.archivo ? leidas : porDefecto;
   } catch (err) {

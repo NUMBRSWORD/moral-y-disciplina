@@ -942,3 +942,5 @@ body.modo-sencillo #btnPaletaBuscar { display: none; }
   .ingreso-faltos { padding:22px; }
   .quick-summary-stats > div { flex:1 1 80px; overflow-wrap:anywhere; }
 }
+
+.text-danger { color: var(--danger); }
