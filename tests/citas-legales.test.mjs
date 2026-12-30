@@ -1,14 +1,12 @@
-// Durante meses, cada Orden de Sanción citó una norma inexistente: el "artículo
-// 230" del TUO de la Ley N° 27444 "aprobado por Decreto Supremo N° 006-2026-JUS".
-// No fue una invención del modelo. Estaba escrito en el prompt de
-// redactar-analisis -con la advertencia "no la cambies", y la afirmación falsa de
-// que estaba verificada en El Peruano- y copiado literalmente en el párrafo que
-// lib/ordenSancion.js escribe cuando no hubo descargo, sin IA de por medio.
+// La Orden de Sanción cita los once principios de la potestad sancionadora: artículo
+// 230 del TUO de la Ley N° 27444, aprobado por Decreto Supremo N° 006-2026-JUS
+// (El Peruano, 30ABR2026; rige desde el 1 de mayo de 2026).
 //
-// La norma vigente es el artículo 248 del Texto Único Ordenado de la Ley N° 27444,
-// aprobado por Decreto Supremo N° 004-2019-JUS. Una Orden que cita una norma
-// derogada o inexistente es impugnable, así que esto se vigila con una prueba y no
-// con la memoria de nadie.
+// El 9DIC2026 esta misma prueba afirmaba que ese decreto "no existe" y obligaba a citar
+// el artículo 248 del D.S. N° 004-2019-JUS, que ya estaba derogado. Se comprobó el
+// 30DIC2026 en el texto oficial, cuya disposición derogatoria lo dice expresamente:
+// https://diariooficial.elperuano.pe/Normas/obtenerDocumento?idNorma=12
+// Antes de cambiar esta cita, abra la fuente oficial: no baste la memoria de nadie.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -31,13 +29,13 @@ function archivosDeCodigo() {
 }
 
 const PROHIBIDAS = [
-  { patron: /006-2026-JUS/u,
-    porque: "ese Decreto Supremo no existe. El TUO de la Ley N° 27444 se aprobó por el D.S. N° 004-2019-JUS" },
-  { patron: /art[íi]culo\s+230\s+del\s+Texto\s+[ÚU]nico/iu,
-    porque: "los principios de la potestad sancionadora están en el artículo 248 del TUO, no en el 230" },
+  { patron: /aprobado por Decreto Supremo N° 004-2019-JUS(?!";)/u,
+    porque: "ese TUO está derogado. El vigente es el D.S. N° 006-2026-JUS" },
+  { patron: /art[íi]culo\s+248\s+del\s+Texto\s+[ÚU]nico(?!.*004-2019-JUS";)/iu,
+    porque: "los principios de la potestad sancionadora están en el artículo 230 del TUO vigente, no en el 248" },
 ];
 
-test("ningún archivo cita la norma inexistente ni el artículo derogado", () => {
+test("ningún archivo cita el TUO derogado ni su artículo 248", () => {
   const archivos = archivosDeCodigo();
   // Sin esto, un fallo al listar archivos dejaría la prueba pasando en vacío.
   assert.ok(archivos.length > 25, "la lista de archivos salió corta: " + archivos.length);
@@ -53,15 +51,15 @@ test("ningún archivo cita la norma inexistente ni el artículo derogado", () =>
   }
 });
 
-test("el párrafo de principios sin descargo cita el artículo 248 y el D.S. 004-2019-JUS", () => {
+test("el párrafo de principios sin descargo cita el artículo 230 y el D.S. 006-2026-JUS", () => {
   const fuente = readFileSync(new URL("lib/ordenSancion.js", RAIZ), "utf8");
-  assert.match(fuente, /artículo 248 del Texto Único Ordenado de la Ley N° 27444/u);
-  assert.match(fuente, /aprobado por Decreto Supremo N° 004-2019-JUS/u);
+  assert.match(fuente, /artículo 230 del Texto Único Ordenado de la Ley N° 27444/u);
+  assert.match(fuente, /aprobado por Decreto Supremo N° 006-2026-JUS/u);
 });
 
-test("el prompt del análisis manda citar el artículo 248, y no inventar otras normas", () => {
+test("el prompt del análisis manda citar el artículo 230, y no inventar otras normas", () => {
   const prompt = readFileSync(new URL("supabase/functions/redactar-analisis/handler.ts", RAIZ), "utf8");
-  assert.match(prompt, /artículo 248 del Texto Único Ordenado de la Ley N° 27444/u);
-  assert.match(prompt, /Decreto Supremo N° 004-2019-JUS/u);
+  assert.match(prompt, /artículo 230 del Texto Único Ordenado de la Ley N° 27444/u);
+  assert.match(prompt, /Decreto Supremo N° 006-2026-JUS/u);
   assert.match(prompt, /No inventes hechos, fechas, números de documento, normas/u);
 });
